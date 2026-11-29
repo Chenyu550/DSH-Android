@@ -114,7 +114,8 @@ App 还能驱动电脑或服务器上安装的 dsh（≥ 0.2.2）：用 SSH（Ap
   - 只连 `127.0.0.1`；连接端口通过 mDNS（`_adb-tls-connect._tcp`，只认本机网卡地址的服务）发现，失败时可以手动填写；配对端口同样通过 mDNS（`_adb-tls-pairing._tcp`）自动填入。系统的配对弹窗一离开前台就会关闭，所以和 Shizuku 一样在通知里用 RemoteInput 输入配对码（`AdbPairingNotifier` / `AdbPairingReceiver`），分屏时也可以直接在卡片里填。
   - `LocalAdb` 是状态机（未配对 / 已断开 / 连接中 / 就绪（uid） / 连不上：无线调试未开、配对被删除、其他失败），按需连接、空闲 3 分钟断开，避免系统一直显示“已连接无线调试”；用户点「断开」后不再自动连接。首次连上后用 `pm grant` 给自己 `WRITE_SECURE_SETTINGS`，重启后无线调试被关掉时可以自己把 `adb_wifi_enabled` 打开（Shizuku 的开机启动也是这么做的）。
   - `DeviceShell` 把两条通道放在同一个入口：Shizuku 就绪就用 Shizuku，否则用自连 ADB。`adb_shell`、`setting_put`、`setting_get`（列表和隐藏键）、Wi‑Fi/蓝牙/移动数据开关、剪贴板、`input`、`ime`、`am start` 都走它；结果里写明走的是哪条（`via Shizuku` / `via ADB`）。需要 Shizuku 用户服务 binder 的能力（后台屏、`ShellFiles` 访问 Android/data）仍然只走 Shizuku。`ShellGate` 等任意一条就绪即可继续；已配对但连不上时，输入框位置的卡片引导打开无线调试，不再让用户装 Shizuku。
-- 工作目录（`core/platform/Workspace`、`WorkspaceProvider`，#76）：整个 App 只有一个工作目录 `files/home`（引擎的 `HOME`，每个会话的起始目录），不按会话分散到各处，也不搬到共享存储（那需要“所有文件访问”权限，FUSE 上也没有 Node 依赖的硬链接和文件锁）。它通过一个 DocumentsProvider 暴露成存储根“DSH”：系统“文件”App 和任何应用的文件/文件夹选择器都能直接浏览、打开、编辑、新建、移动、删除里面的文件，不用复制，也不需要存储权限；只有系统持有 `MANAGE_DOCUMENTS`，别的应用只能拿到用户选给它的文件。文档 ID 是 `home/<相对路径>`，解析符号链接后仍须在 `home` 之内。设置 → 智能体 →“在文件中打开工作目录”用 `ACTION_VIEW` 打开这个根。会话可以选 `home` 下的子文件夹作工作目录（输入框“/”命令“工作目录”，用系统文件夹选择器选；dsh 0.2.2 的 `session/working-directory/set`，记在会话日志里，智能体的 `working_directory` 工具改的是同一个），还没发过消息的会话在第一次发送前设置。
+- 工作目录（`core/platform/Workspace`、`WorkspaceProvider`，#76）：整个 App 只有一个工作目录 `files/home`（引擎的 `HOME`，每个会话的起始目录），不按会话分散到各处，也不整体搬到共享存储（那需要“所有文件访问”权限，FUSE 上也没有 Node 依赖的硬链接和文件锁；单个会话可以，见下）。它通过一个 DocumentsProvider 暴露成存储根“DSH”：系统“文件”App 和任何应用的文件/文件夹选择器都能直接浏览、打开、编辑、新建、移动、删除里面的文件，不用复制，也不需要存储权限；只有系统持有 `MANAGE_DOCUMENTS`，别的应用只能拿到用户选给它的文件。文档 ID 是 `home/<相对路径>`，解析符号链接后仍须在 `home` 之内。设置 → 智能体 →“在文件中打开工作目录”用 `ACTION_VIEW` 打开这个根。会话可以选 `home` 下的子文件夹作工作目录（输入框“/”命令“工作目录”，用系统文件夹选择器选；dsh 0.2.2 的 `session/working-directory/set`，记在会话日志里，智能体的 `working_directory` 工具改的是同一个），还没发过消息的会话在第一次发送前设置。
+  - 共享存储上的工作目录（#92）：不做 Root 模式（引擎是 `:engine` 进程里经 JNI 运行的 Node，不以 root 运行）。会话也可以选手机存储或 SD 卡上的任意文件夹（系统文件夹选择器返回的 `com.android.externalstorage.documents` 树 URI 换算成真实路径：`primary:` → `/storage/emulated/0`，`home:` → 其中的 `Documents`，`<uuid>:` → `/storage/<uuid>`），直接读写原文件；需要“所有文件访问”（Android 10 是旧版存储权限），没有时弹窗说明并跳到授权页，授权后自动应用。只有这个会话的工作目录搬过去，`HOME`、`DSH_HOME`、`TMPDIR` 都还在应用存储里。共享存储（Android 11+ 是 FUSE，Android 10 是 sdcardfs）没有硬链接（dsh-fs-local 新建文件的 link 发布走补丁 05 的复制回退）、符号链接和可执行位（`noexec`，chmod 不报错也不生效），flock 只用在 `DSH_HOME` 的会话日志，不受影响；所以脚本要经解释器运行（`sh x.sh`），Termux 的工具链（git、python、node）通过 `termux_run` 的 `cwd` 访问同一路径，但 Termux 需要自己的存储权限（`termux-setup-storage`），git 需要 `safe.directory`；`adb_shell`（shell 用户）本来就能访问 `/sdcard`。这些写进了 plugin-guard 的 system prompt。每次 `session/prompt` 前 `SessionStore` 检查会话的工作目录：没有权限或目录不在（SD 卡拔出、被删除）时记一条 `app/error`（`kind: workdir`，带“去授权”/重试），不把消息发给引擎，因为 dsh 发现目录不可用会把会话切回 `HOME` 并写进日志，用户选的目录就丢了。在共享存储上写文件仍按权限模式询问（自动放行只限 `HOME`/`TMPDIR`）。
 - Termux（`core/platform/Termux`，#68）：`termux_run` 和内置 bash 并列，不替代它。App 声明并在首次使用时申请 Termux 定义的运行时权限 `com.termux.permission.RUN_COMMAND`（权限卡片；设置 → 手机权限里只在装了 Termux 时列出），用 Termux 文档里的 RUN_COMMAND Intent 启动 `RunCommandService`：后台任务（不开终端会话），`$PREFIX/bin/timeout -k 5 <t> bash -c <command>`，工作目录默认 Termux 的 home。结果通过一个 PendingIntent 回到 `TermuxResultReceiver`（不导出），带回 stdout、stderr、退出码以及 Termux 截断前的长度。失败原因都有明确的错误码：未安装或服务起不来（`termux_unavailable`）、没开 `allow-external-apps`（`termux_not_allowed`，消息里给出要在 Termux 里执行的那行命令）、没授权（`permission_missing`，走权限卡片）、超时后仍无回复（`termux_no_reply`）。
 - 无障碍（`DshAccessibilityService`）：读界面元素树、手势、截图（Android 14+ 遇到 `FLAG_SECURE` 页面时显示“请你来操作”的接管卡片）。没开无障碍但 Shizuku 可用时，点按和滑动改用 `input` 命令。
 - `screen_type` 逐级回退，每一步都回读字段内容确认：`ACTION_SET_TEXT` → 无障碍输入连接（Android 13+）→ DSH 输入法（当前就是它时）→ Shizuku `input text`（ASCII），或用 `ime set` 临时切到 DSH 输入法再切回 → 剪贴板粘贴。
@@ -127,13 +128,13 @@ App 还能驱动电脑或服务器上安装的 dsh（≥ 0.2.2）：用 SSH（Ap
 
 | 触发器 | 实现 |
 |---|---|
-| 定时（每天/每周的某个时刻、每隔 N 分钟（至少 15 分钟）、单次） | AlarmManager `setExactAndAllowWhileIdle`；没有精确闹钟权限时退回 `setAndAllowWhileIdle` |
+| 定时（每天/每周的某个时刻、每隔 N 分钟（至少 1 分钟；少于 15 分钟时深度休眠下系统可能合并推迟）、单次） | AlarmManager `setExactAndAllowWhileIdle`；没有精确闹钟权限时退回 `setAndAllowWhileIdle` |
 | Wi‑Fi（可按 SSID）、蓝牙（可按设备名）、充电、低电量、耳机、亮屏/灭屏/解锁 | `RuleMonitorService`：只在有这类规则时运行的轻量前台服务，不加载引擎 |
 | 收到通知（可按包名和关键词） | `DshNotificationListener` |
 | 某个 App 被打开 | 无障碍服务的窗口变化事件 |
 | 进入或离开某个区域 | 有 Play 服务时用 `GeofencingClient`（属于后台启动前台服务的豁免）；没有时用 `LocationManager.addProximityAlert` |
 
-条件：时间段、星期几、电量范围、是否在充电。同一条规则 60 秒内只触发一次，24 小时内最多 50 次。开机、App 更新、精确闹钟权限变化时由 `BootReceiver` 重新注册。
+条件：时间段、星期几、电量范围、是否在充电。每条规则自带 `cooldownSeconds`（默认 60，运行开始后这段时间内的事件忽略，防止一条消息的多次通知重复触发；定时规则不用）和 `dailyLimit`（默认 50，24 小时内最多运行次数，0 = 不限），在规则详情页可改（#93）。同一条规则的运行不重叠（`RuleGate`）：运行中（agent 动作直到会话空闲）到达的事件去重后合并成一次后续运行。开机、App 更新、精确闹钟权限变化时由 `BootReceiver` 重新注册。
 
 动作有两种：`steps` 直接调用 `CapabilityHub`，不启动引擎、不调用模型；`agent` 新建一个 `auto_<ruleId>_<uuid>` 会话。无人值守会话不会弹审批：白名单内的工具自动允许，其他的拒绝；`ask_user_question` 由 `plugin-guard` 直接回答“没人在场”。Android 12+ 不允许从后台启动前台服务时，降级为一条“点此执行”的高优先级通知（`DeferredRunActivity`）。
 

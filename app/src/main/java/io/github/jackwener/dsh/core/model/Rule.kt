@@ -13,7 +13,19 @@ data class RuleSpec(
     val action: RuleAction,
     /** Tools the unattended run may use; anything else is refused. */
     val allowedTools: List<String> = emptyList(),
-)
+    /** After a run starts, matching events within this many seconds are ignored (a notification burst). Not for time triggers. */
+    val cooldownSeconds: Int = DEFAULT_COOLDOWN_SECONDS,
+    /** Most runs in any 24 hours; 0 = unlimited. */
+    val dailyLimit: Int = DEFAULT_DAILY_LIMIT,
+) {
+    companion object {
+        const val DEFAULT_COOLDOWN_SECONDS = 60
+        const val DEFAULT_DAILY_LIMIT = 50
+        const val MAX_COOLDOWN_SECONDS = 86_400
+        /** AlarmManager's exact allow-while-idle alarms (Android 12+ quota ~72/h) bound how often a time rule can fire. */
+        const val MIN_EVERY_MINUTES = 1
+    }
+}
 
 @Serializable
 sealed interface Trigger {

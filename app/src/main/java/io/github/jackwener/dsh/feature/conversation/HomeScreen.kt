@@ -33,7 +33,9 @@ import androidx.compose.runtime.getValue
 import io.github.jackwener.dsh.core.designsystem.LocalReducedMotion
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.mutableLongStateOf
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveableStateHolder
 import androidx.compose.runtime.setValue
@@ -217,7 +219,8 @@ private fun BottomDock(vm: HomeViewModel, composer: ComposerState, settings: Set
     Column(Modifier.fillMaxWidth().imePadding().navigationBarsPadding().padding(bottom = 4.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
         if (live.running) TodoDock(conv.todos, writtenThisTurn = conv.turns.lastOrNull()?.let { it.status == io.github.jackwener.dsh.core.session.TurnStatus.Running && it.todos != null } == true)
         QueueDock(live.queue, onEdit = { q -> vm.removeQueued(q.id); composer.text = q.text }, onDelete = { vm.removeQueued(it.id) }, onSendNow = { vm.sendQueuedNow(it.id) })
-        Box(Modifier.padding(horizontal = 8.dp)) { ComposerSlot(vm, composer, settings, live, conv, hero = false, onAutomation = onAutomation, onManageModes = { onSettings("Modes") }) }
+        Box(Modifier.padding(horizontal = 8.dp)) { ComposerSlot(vm, composer, settings, live, conv, hero = false, onAutomation = onAutomation, onManageModes = { onSettings("Modes") },
+            onPrices = { onSettings("Model") }) }
     }
 }
 
@@ -227,20 +230,39 @@ fun ComposerSlot(vm: ConversationController, composer: ComposerState, settings: 
                  onAutomation: (() -> Unit)? = null, showChips: Boolean = true, canSendEmpty: Boolean = false,
                  prepare: (String) -> String = { it }, onManageModes: (() -> Unit)? = null,
                  /** Bumped by a voice summon (assistant gesture, ball long-press): start listening. */
-                 listenRequest: Int = 0) {
+                 listenRequest: Int = 0,
+                 /** 用量 → 设置价格 (#91): opens 设置 → 模型服务; null = not offered. */
+                 onPrices: (() -> Unit)? = null) {
     val context = androidx.compose.ui.platform.LocalContext.current
     val modelChangePending by vm.modelChangePending.collectAsStateWithLifecycle()
     val model by vm.model.collectAsStateWithLifecycle()
     val remote by vm.remote.collectAsStateWithLifecycle()
-    // 工作目录 (#76): a folder of the agent's workspace, picked in the system folder picker (the DSH root).
+    // 工作目录 (#76, #92): a folder in DSH, or on shared storage (internal storage, SD card) with all-files access,
+    // picked in the system folder picker.
     val workingDirectory by vm.workingDirectory.collectAsStateWithLifecycle()
     val home = remember { io.github.jackwener.dsh.core.platform.Workspace.home(context) }
+    val toast = { res: Int -> android.widget.Toast.makeText(context, res, android.widget.Toast.LENGTH_LONG).show() }
+    val applyFolder = { dir: java.io.File ->
+        // Unreadable even with access: e.g. another app's Android/data.
+        if (!dir.isDirectory || !dir.canRead()) toast(R.string.workdir_unreadable)
+        else vm.setWorkingDirectory(dir.path) { ok -> if (!ok) toast(R.string.workdir_failed) }
+    }
+    // A shared-storage folder waiting for all-files access (kept across the trip to the settings page).
+    var awaitingAccess by androidx.compose.runtime.saveable.rememberSaveable { mutableStateOf<String?>(null) }
+    val requestAccess = rememberAllFilesAccessRequest { granted ->
+        val path = awaitingAccess
+        if (granted && path != null) { awaitingAccess = null; applyFolder(java.io.File(path)) }
+    }
     val pickFolder = androidx.activity.compose.rememberLauncherForActivityResult(androidx.activity.result.contract.ActivityResultContracts.OpenDocumentTree()) { uri ->
         if (uri == null) return@rememberLauncherForActivityResult
-        val dir = io.github.jackwener.dsh.core.platform.Workspace.fileOfUri(context, uri)?.takeIf { it.isDirectory }
-        if (dir == null) android.widget.Toast.makeText(context, R.string.workdir_outside, android.widget.Toast.LENGTH_LONG).show()
-        else vm.setWorkingDirectory(dir.path) { ok -> if (!ok) android.widget.Toast.makeText(context, R.string.workdir_failed, android.widget.Toast.LENGTH_LONG).show() }
+        when (val picked = io.github.jackwener.dsh.core.platform.Workspace.pickedDir(context, uri)) {
+            null -> toast(R.string.workdir_outside)
+            is io.github.jackwener.dsh.core.platform.Workspace.PickedDir.Shared ->
+                if (io.github.jackwener.dsh.core.capability.tools.hasAllFilesAccess(context)) applyFolder(picked.dir) else awaitingAccess = picked.dir.path
+            else -> applyFolder(picked.dir)
+        }
     }
+    awaitingAccess?.let { WorkdirAccessDialog(it, onGrant = requestAccess, onDismiss = { awaitingAccess = null }) }
     val send = {
         val text = prepare(composer.outgoingText(context))
         val images = composer.images.map { it.mime to it.base64 }
@@ -254,6 +276,10 @@ fun ComposerSlot(vm: ConversationController, composer: ComposerState, settings: 
         // Attachments still loading: leave the spoken text in the draft for a manual send.
         if (composer.pending == 0 && !composer.isEmpty) send()
     }
+    // 用量 (#91): the conversation's tokens and estimated cost, in the "+" menu and its sheet.
+    val usage by vm.usage.collectAsStateWithLifecycle()
+    var usageOpen by remember { mutableStateOf(false) }
+    if (usageOpen) UsageSheet(usage, settings, remote = remote != null, onPrices = onPrices, onDismiss = { usageOpen = false })
     val cardShown = live.takeover != null || live.permission != null || live.approval != null || live.question != null
     // A summon can land just before the panel switches to its recent session (a new composer, so a new
     // VoiceInput): a request taken in the last moment is replayed on the new one.
@@ -286,13 +312,13 @@ fun ComposerSlot(vm: ConversationController, composer: ComposerState, settings: 
             actions = ComposerActions(
                 onNewSession = if (conv.isEmpty) null else ({ vm.newSession() }),
                 onTrajectory = if (conv.isEmpty) null else ({ vm.view.value = SessionView.Trajectory }),
+                onUsage = if (usage.usage.isEmpty) null else ({ usageOpen = true }),
+                usageSummary = if (usage.usage.isEmpty) null else usageSummary(usage),
                 onAutomation = onAutomation,
                 // The folder picker browses this phone; a remote conversation starts in its host's directory (#51).
                 onWorkingDirectory = if (remote != null) null else ({
-                    val ws = io.github.jackwener.dsh.core.platform.Workspace
-                    val start = ws.docIdOf(home, java.io.File(workingDirectory ?: home.path))?.let { android.provider.DocumentsContract.buildDocumentUri(ws.authority(context), it) }
-                    runCatching { pickFolder.launch(start ?: ws.rootDocumentUri(context)) }
-                        .onFailure { android.widget.Toast.makeText(context, R.string.workspace_no_files_app, android.widget.Toast.LENGTH_LONG).show() }
+                    runCatching { pickFolder.launch(io.github.jackwener.dsh.core.platform.Workspace.pickerStart(context, workingDirectory)) }
+                        .onFailure { toast(R.string.workspace_no_files_app) }
                 }),
                 workingDirectory = workingDirectory?.takeIf { remote == null }?.let { io.github.jackwener.dsh.core.platform.Workspace.displayPath(home.path, it) },
             ),

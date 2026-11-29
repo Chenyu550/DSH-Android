@@ -66,6 +66,7 @@ import io.github.jackwener.dsh.core.extensions.ExtText
 import io.github.jackwener.dsh.core.extensions.InstallSource
 import io.github.jackwener.dsh.core.extensions.MarketEntry
 import io.github.jackwener.dsh.core.extensions.MarketIndex
+import io.github.jackwener.dsh.core.extensions.MarketIndexMetadata
 import io.github.jackwener.dsh.core.extensions.PluginRegistries
 import io.github.jackwener.dsh.core.extensions.RegistryMode
 import io.github.jackwener.dsh.core.extensions.RestartState
@@ -302,7 +303,7 @@ private fun PluginsTab(vm: ExtensionsViewModel, open: (Route) -> Unit) {
         }
         if (entries.isEmpty() && !market.loading && market.errors.isEmpty()) EmptyNote(stringResource(R.string.ext_market_empty))
         entries.forEachIndexed { i, (url, e) ->
-            MarketRow(e, lang, installed = e.name in installedNames || e.installed, divider = i > 0 || market.errors.isNotEmpty(),
+            MarketRow(e, lang, market.results[url]?.metadata, installed = e.name in installedNames || e.installed, divider = i > 0 || market.errors.isNotEmpty(),
                 onOpen = { open(if (e.name in installedNames) PluginRoute(e.name) else MarketEntryRoute(url, e.name)) },
                 onInstall = { vm.install.start(e.installVersion?.let { v -> MarketIndex.installSpec(e.name, v) } ?: e.name) })
         }
@@ -394,7 +395,7 @@ internal fun PluginIcon(icon: String?, dot: DotKind?) {
 }
 
 @Composable
-private fun MarketRow(e: MarketEntry, lang: String, installed: Boolean, divider: Boolean, onOpen: () -> Unit, onInstall: () -> Unit) {
+private fun MarketRow(e: MarketEntry, lang: String, meta: MarketIndexMetadata?, installed: Boolean, divider: Boolean, onOpen: () -> Unit, onInstall: () -> Unit) {
     val c = Dsh.colors
     val v = e.installVersion
     val compatible = v?.compatibility?.compatible != false
@@ -410,7 +411,8 @@ private fun MarketRow(e: MarketEntry, lang: String, installed: Boolean, divider:
             }
         })
     if (e.metadata.labels.isNotEmpty()) Row(Modifier.padding(start = 60.dp, bottom = 8.dp), horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-        e.metadata.labels.forEach { Tag(it, if (it == "phone-tested") Tone.Success else Tone.Neutral) }
+        // The index declares each label's title (e.g. phone-tested → 手机实测).
+        e.metadata.labels.forEach { Tag(meta?.labels?.get(it)?.title?.get(lang)?.ifBlank { null } ?: it, if (it == "phone-tested") Tone.Success else Tone.Neutral) }
     }
 }
 

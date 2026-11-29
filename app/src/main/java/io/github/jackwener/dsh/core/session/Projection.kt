@@ -111,6 +111,12 @@ const val MODEL_SWITCH = "model-selection"
  */
 const val WORKDIR_CHANGE = "working-directory"
 
+/**
+ * [TurnError.kind] of a prompt the app held back because the conversation's working directory cannot be
+ * reached (#92); [TurnError.code] is a [io.github.jackwener.dsh.core.platform.Workspace.Unavailable] name.
+ */
+const val WORKDIR_ERROR = "workdir"
+
 /** plugin-guard's ignorable record of why a turn ended (ENGINE-CONTRACT §2.7). */
 const val TURN_OUTCOME = "plugin:android-guard/turn-outcome"
 
@@ -207,7 +213,7 @@ fun endReasonOf(status: TurnStatus, outcome: TurnOutcome?, todos: TodoCounts?): 
     }
 }
 
-/** kind: llm | engine | engine_lost | no_credentials (legacy no_key) | budget. [retryText] re-sends a prompt that never reached the engine. */
+/** kind: llm | engine | engine_lost | no_credentials (legacy no_key) | budget | workdir. [retryText] re-sends a prompt that never reached the engine. */
 data class TurnError(val kind: String, val message: String, val code: String?, val retryText: String?)
 
 data class Turn(

@@ -36,9 +36,22 @@ class RuleValidationTest {
     @Test fun rejectsScreenEventAndShortIntervals() {
         listOf(
             RuleSpec("a", Trigger.Screen("unlocked"), action = RuleAction.Agent("x")),
-            RuleSpec("b", Trigger.Time(everyMinutes = 5), action = RuleAction.Agent("x")),
+            RuleSpec("b", Trigger.Time(everyMinutes = 0), action = RuleAction.Agent("x")),
+            RuleSpec("d", Trigger.Screen("on"), action = RuleAction.Agent("x"), cooldownSeconds = -1),
+            RuleSpec("e", Trigger.Screen("on"), action = RuleAction.Agent("x"), dailyLimit = -1),
             RuleSpec("c", Trigger.Time(), action = RuleAction.Agent("x")),
         ).forEach { s -> try { validateRule(s, tools); fail("accepted ${s.name}") } catch (_: RuleSpecException) {} }
+    }
+
+    @Test fun limitsDefaultToTheOldFixedValues() {
+        // A rule stored before #93 has neither field.
+        val old = io.github.jackwener.dsh.core.engine.RpcJson.decodeFromString(RuleSpec.serializer(),
+            """{"name":"n","trigger":{"type":"time","everyMinutes":30},"action":{"type":"agent","prompt":"p"}}""")
+        assertEquals(60, old.cooldownSeconds)
+        assertEquals(50, old.dailyLimit)
+        val fast = validateRule(RuleSpec("bot", Trigger.Notification("com.tencent.mobileqq"), action = RuleAction.Agent("reply"), cooldownSeconds = 1, dailyLimit = 0), tools)
+        assertEquals(1, fast.cooldownSeconds)
+        validateRule(RuleSpec("poll", Trigger.Time(everyMinutes = 1), action = RuleAction.Agent("x")), tools)
     }
 
     @Test fun parserNeverThrows() {

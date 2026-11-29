@@ -226,10 +226,15 @@ an offset past its log (`LogSeqs`), never treating a seq as a cross-generation i
   line linking to the other. A failed fork discards the new row and goes back to the source (the edited text returns
   to its composer).
 - `session/working-directory/set { sessionId, path }` → `{ cwd }` (dsh 0.2.2, #76): 工作目录 in the composer (a folder of
-  HOME picked in the system folder picker through the app's documents provider). dsh keeps it per session in the log
+  HOME picked in the system folder picker through the app's documents provider, or one on shared storage). dsh keeps it per session in the log
   (`working-directory/change`) and tells the model with a `user/message` `source { kind: 'working-directory' }` at its next
   step (the chat shows it as a quiet 工作目录 line); the agent's own `working_directory` tool changes the same directory. A
   conversation the engine does not have yet gets it right before its first `session/prompt` (after `android/session/model`).
+  #92: the folder may also be on shared storage (`com.android.externalstorage.documents` tree URIs mapped to real paths:
+  `primary:` → `/storage/emulated/0`, `<uuid>:` → `/storage/<uuid>`), which needs all-files access; HOME, `DSH_HOME` and
+  `TMPDIR` stay in app storage. Before every `session/prompt` the app checks the conversation's directory and, when it is
+  unreachable (no all-files access, SD card out, folder gone), records an `app/error` `kind: 'workdir'` instead of
+  prompting: dsh's `ensure` would otherwise move the session back to HOME in its log and lose the user's choice.
 - `android/reasoning/translate { text, targetLanguage }` → `{ text, provider }` | `{ error: { code, message } }`
   (plugin-guard `translate.js`, row `android-translate`, #15): 翻译 under an expanded 思考 row. dsh's `translator`
   service (`@deepseek-ai/dsh-experimental-translator`, row `translator`) sends the text to Bing's anonymous Edge endpoint,

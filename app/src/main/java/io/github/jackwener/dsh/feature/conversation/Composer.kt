@@ -3,6 +3,8 @@ package io.github.jackwener.dsh.feature.conversation
 import android.content.Context
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
+import android.graphics.Matrix
+import android.media.ExifInterface
 import android.net.Uri
 import android.provider.OpenableColumns
 import android.util.Base64
@@ -30,6 +32,9 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.foundation.text.input.InputTransformation
+import androidx.compose.foundation.text.input.TextFieldState
+import androidx.compose.foundation.text.input.setTextAndPlaceCursorAtEnd
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -115,7 +120,15 @@ data class EditTarget(val messageId: String, val attachments: List<kotlinx.seria
 
 @Stable
 class ComposerState {
-    var text by mutableStateOf("")
+    /**
+     * The draft with its caret and selection, owned by the editor (#90). The legacy String/TextFieldValue
+     * BasicTextField turns hardware-keyboard arrows into focus moves (its D-pad handling); this one edits.
+     */
+    val editor = TextFieldState()
+    /** The draft's text; setting it (a pick, voice, a queued message) puts the caret at the end. */
+    var text: String
+        get() = editor.text.toString()
+        set(v) { if (!editor.text.contentEquals(v)) editor.setTextAndPlaceCursorAtEnd(v) }
     val images = mutableStateListOf<ImageAttachment>()
     val files = mutableStateListOf<FileAttachment>()
     /** Picked attachments still decoding / copying; Send waits for them. */
@@ -213,6 +226,9 @@ data class ComposerActions(
     /** 工作目录 (#76): picks the conversation's folder; [workingDirectory] is the current one as shown. */
     val onWorkingDirectory: (() -> Unit)? = null,
     val workingDirectory: String? = null,
+    /** 用量 (#91): opens the conversation's usage sheet; [usageSummary] is its line in the menu. */
+    val onUsage: (() -> Unit)? = null,
+    val usageSummary: String? = null,
 )
 
 /**
@@ -294,11 +310,31 @@ fun Composer(
     val pickFile = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
         if (uri != null) scope.launch { addFile(context, state, uri) }
     }
+    // 拍照 (#96): the camera app writes into our cache through FileProvider; the path is saved in case it outlives us.
+    var photoPath by androidx.compose.runtime.saveable.rememberSaveable { mutableStateOf<String?>(null) }
+    val takePhoto = rememberLauncherForActivityResult(ActivityResultContracts.TakePicture()) { _ ->
+        // Not the result code: some camera apps report it wrongly; a written file is the photo.
+        val f = photoPath?.let(::File)
+        photoPath = null
+        if (f != null) scope.launch { if (f.length() > 0) addImages(context, state, listOf(Uri.fromFile(f))); f.delete() }
+    }
 
     // The "+" menu and the "/" commands are the same list.
     val commands = buildList {
         add(ComposerCommand("image", stringResource(R.string.menu_image), R.drawable.dsw_fullscreen_outline, add = true) {
             pickImages.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly))
+        })
+        add(ComposerCommand("camera", stringResource(R.string.menu_camera), R.drawable.dsw_camera_outline, add = true) {
+            if (state.images.size + state.pending >= MAX_IMAGES) {
+                android.widget.Toast.makeText(context, context.getString(R.string.images_limit, MAX_IMAGES), android.widget.Toast.LENGTH_SHORT).show()
+                return@ComposerCommand
+            }
+            val f = newPhotoFile(context)
+            photoPath = f.path
+            runCatching { takePhoto.launch(androidx.core.content.FileProvider.getUriForFile(context, "${context.packageName}.files", f)) }.onFailure {
+                photoPath = null
+                android.widget.Toast.makeText(context, R.string.camera_unavailable, android.widget.Toast.LENGTH_SHORT).show()
+            }
         })
         if (remoteLabel == null) add(ComposerCommand("file", stringResource(R.string.menu_file), R.drawable.dsw_paperclip_outline, add = true) { pickFile.launch(arrayOf("*/*")) })
         if (showChips) {
@@ -309,6 +345,7 @@ fun Composer(
         }
         actions.onNewSession?.let { add(ComposerCommand("new", stringResource(R.string.new_session), R.drawable.dsw_new_chat_outline, run = it)) }
         actions.onTrajectory?.let { add(ComposerCommand("trajectory", stringResource(R.string.view_trajectory), R.drawable.dsw_inspect_outline, stringResource(R.string.cmd_trajectory_desc), run = it)) }
+        actions.onUsage?.let { add(ComposerCommand("usage", stringResource(R.string.usage_cmd), R.drawable.dsw_gauge_outline, actions.usageSummary, run = it)) }
         actions.onWorkingDirectory?.let { add(ComposerCommand("cwd", stringResource(R.string.workdir_cmd), R.drawable.dsw_folder_open_outline,
             stringResource(R.string.workdir_cmd_desc, actions.workingDirectory ?: "~"), run = it)) }
         actions.onAutomation?.let { add(ComposerCommand("automation", stringResource(R.string.automation), R.drawable.dsw_clock_outline, run = it)) }
@@ -357,18 +394,16 @@ fun Composer(
             stringResource(if (model.isDeepSeek) R.string.images_text_only_deepseek else R.string.images_text_only, modelLabel(model.model)),
             Modifier.padding(horizontal = 14.dp, vertical = 4.dp), style = DshType.xxs12, color = c.amber)
         BasicTextField(
-            state.text,
-            { v ->
-                if (voice?.active == true) voice.onUserEdit()
-                state.text = v
-            },
+            state.editor,
             Modifier.fillMaxWidth().heightIn(min = if (hero) 52.dp else 36.dp, max = 216.dp).padding(start = 14.dp, end = 8.dp, top = 4.dp).focusRequester(focus),
             textStyle = DshType.base16.copy(color = c.labelPrimary),
             cursorBrush = SolidColor(c.business),
             keyboardOptions = KeyboardOptions(capitalization = KeyboardCapitalization.Sentences),
-            decorationBox = { inner ->
+            // Typing while voice writes into the draft takes over from it (programmatic edits don't pass here).
+            inputTransformation = voice?.let { v -> InputTransformation { if (v.active && !asCharSequence().contentEquals(originalText)) v.onUserEdit() } },
+            decorator = { inner ->
                 Box {
-                    if (state.text.isEmpty()) Text(placeholder, style = DshType.base16, color = c.labelCaption, maxLines = 2, overflow = TextOverflow.Ellipsis)
+                    if (state.editor.text.isEmpty()) Text(placeholder, style = DshType.base16, color = c.labelCaption, maxLines = 2, overflow = TextOverflow.Ellipsis)
                     inner()
                 }
             },
@@ -682,8 +717,31 @@ private suspend fun loadImage(context: Context, uri: Uri): ImageAttachment? = wi
         var sample = 1
         while (maxOf(opts.outWidth, opts.outHeight) / sample > 1600) sample *= 2
         val bmp = context.contentResolver.openInputStream(uri)?.use { BitmapFactory.decodeStream(it, null, BitmapFactory.Options().apply { inSampleSize = sample }) } ?: return@runCatching null
-        encodeImage(bmp)
+        val orientation = context.contentResolver.openInputStream(uri)?.use { runCatching { ExifInterface(it).getAttributeInt(ExifInterface.TAG_ORIENTATION, ExifInterface.ORIENTATION_NORMAL) }.getOrNull() }
+        encodeImage(upright(bmp, orientation ?: ExifInterface.ORIENTATION_NORMAL))
     }.getOrNull()
+}
+
+/** Camera photos are stored sensor-side up with an EXIF orientation BitmapFactory ignores; the model gets them upright. */
+internal fun upright(bmp: Bitmap, orientation: Int): Bitmap {
+    val m = Matrix()
+    when (orientation) {
+        ExifInterface.ORIENTATION_ROTATE_90 -> m.setRotate(90f)
+        ExifInterface.ORIENTATION_ROTATE_180 -> m.setRotate(180f)
+        ExifInterface.ORIENTATION_ROTATE_270 -> m.setRotate(270f)
+        ExifInterface.ORIENTATION_FLIP_HORIZONTAL -> m.setScale(-1f, 1f)
+        ExifInterface.ORIENTATION_FLIP_VERTICAL -> m.setScale(1f, -1f)
+        ExifInterface.ORIENTATION_TRANSPOSE -> { m.setRotate(90f); m.postScale(-1f, 1f) }
+        ExifInterface.ORIENTATION_TRANSVERSE -> { m.setRotate(270f); m.postScale(-1f, 1f) }
+        else -> return bmp
+    }
+    return Bitmap.createBitmap(bmp, 0, 0, bmp.width, bmp.height, m, true)
+}
+
+/** A new file in the cache for the camera app to write (#96); photos of earlier shots are dropped. */
+private fun newPhotoFile(context: Context): File {
+    val dir = File(context.cacheDir, "camera").apply { deleteRecursively(); mkdirs() }
+    return File(dir, "photo_${System.currentTimeMillis()}.jpg")
 }
 
 private fun encodeImage(bmp: Bitmap): ImageAttachment {

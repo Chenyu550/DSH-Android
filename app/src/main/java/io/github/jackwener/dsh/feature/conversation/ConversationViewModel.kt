@@ -25,7 +25,9 @@ import io.github.jackwener.dsh.core.session.ResolvedModel
 import io.github.jackwener.dsh.core.session.SessionModels
 import io.github.jackwener.dsh.core.session.RowStatus
 import io.github.jackwener.dsh.core.session.SessionLive
+import io.github.jackwener.dsh.core.session.SessionCost
 import io.github.jackwener.dsh.core.session.SessionStore
+import io.github.jackwener.dsh.core.session.UsageMeter
 import io.github.jackwener.dsh.core.session.TakeoverAnswer
 import io.github.jackwener.dsh.core.session.Trajectory
 import io.github.jackwener.dsh.core.session.TurnError
@@ -123,6 +125,19 @@ open class ConversationController(
         }
         .flowOn(Dispatchers.Default)
         .stateIn(viewModelScope, SharingStarted.Eagerly, null)
+
+    /**
+     * The conversation's token usage, its subagents included, and the estimated cost at the prices in
+     * 设置 → 模型服务 (#91). From the logged usage only (no request); follows the log as turns run.
+     */
+    val usage: StateFlow<SessionCost> = combine(live.distinctUntilChangedBy { Triple(it.sessionId, it.events.size, it.running) }, settings) { l, st -> l to st }
+        .conflate()
+        .map { (l, st) ->
+            val usage = UsageMeter.session(l.events, if (l.events.isEmpty()) emptyList() else store.subagentEvents(l.sessionId))
+            SessionCost.of(usage) { SessionCost.priceOf(it, st, remote = l.hostId != null) }
+        }
+        .flowOn(Dispatchers.Default)
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), SessionCost())
 
     init {
         store.setViewing(this, id)

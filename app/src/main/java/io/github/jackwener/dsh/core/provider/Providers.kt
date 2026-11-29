@@ -260,9 +260,15 @@ data class ModelLimits(
     val detectedImages: Boolean? = null,
     /** The user's 推理控制 declaration for this model (null = automatic: the engine's family table; see ModelReasoning). */
     val reasoning: ReasoningDecl? = null,
+    /** The user's price for this model (#91, the conversation's cost estimate); null = [detectedPrice], if any. */
+    val price: ModelPrice? = null,
+    /** The price the `/models` listing stated (OpenRouter `pricing`). */
+    val detectedPrice: ModelPrice? = null,
 ) {
     val isEmpty get() = contextWindow == null && maxTokens == null && detectedContextWindow == null && detectedMaxTokens == null &&
-        images == null && detectedImages == null && reasoning == null
+        images == null && detectedImages == null && reasoning == null && price == null && detectedPrice == null
+    /** The price the cost estimate uses. */
+    val effectivePrice: ModelPrice? get() = price ?: detectedPrice
 }
 
 /** Where an effective limit came from (shown next to the value). */
@@ -441,7 +447,9 @@ fun renderProfilePatch(providers: List<ProviderConfig>, webSearch: Boolean, user
  */
 data class RemoteModel(val id: String, val contextWindow: Long? = null, val maxTokens: Int? = null, val chat: Boolean? = null, val tools: Boolean? = null,
     /** Image input as the listing marks it (ModelVision.listed). */
-    val images: Boolean? = null)
+    val images: Boolean? = null,
+    /** The price the listing states (ModelPrice.listed). */
+    val price: ModelPrice? = null)
 
 /** A non-2xx answer: [status] and the (truncated) body. The message keeps the `HTTP <code> …` form. */
 class HttpStatusException(val status: Int, val body: String) : Exception("HTTP $status ${body.take(160).replace('\n', ' ')}".trim())
@@ -543,7 +551,7 @@ fun parseModels(body: String): List<RemoteModel> {
             val id = o?.let { (it["id"] ?: it["name"] ?: it["model"])?.jsonPrimitive?.content } ?: key ?: e.jsonPrimitive.content
             val ctx = o?.let { firstCount(it, CONTEXT_KEYS) }
             val out = o?.let { firstCount(it, OUTPUT_KEYS) }?.coerceAtMost(Int.MAX_VALUE.toLong())?.toInt()
-            RemoteModel(id.removePrefix("models/"), ctx, out, o?.let(::listedAsChat), o?.let(::listedWithTools), o?.let(ModelVision::listed))
+            RemoteModel(id.removePrefix("models/"), ctx, out, o?.let(::listedAsChat), o?.let(::listedWithTools), o?.let(ModelVision::listed), o?.let(ModelPrice::listed))
         }.getOrNull()
     }.filter { it.id.isNotBlank() }.distinctBy { it.id }.sortedBy { it.id }
 }

@@ -34,6 +34,8 @@ import io.github.jackwener.dsh.core.platform.AppVisibility
 import io.github.jackwener.dsh.core.platform.Connectivity
 import io.github.jackwener.dsh.core.platform.DeferredRuns
 import io.github.jackwener.dsh.core.platform.Notifications
+import io.github.jackwener.dsh.core.platform.Workspace
+import io.github.jackwener.dsh.core.capability.tools.hasAllFilesAccess
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineExceptionHandler
 import kotlinx.coroutines.CoroutineScope
@@ -261,6 +263,17 @@ class SessionStore @Inject constructor(
     suspend fun childEvents(sessionId: String): List<List<LoggedEvent>> =
         dao.children(sessionId).map { c -> flowOf(c.id).value.events }
 
+    /** Every subagent's log under [sessionId], theirs included (a subagent may start its own; depth as in [rootOf]). */
+    suspend fun subagentEvents(sessionId: String): List<List<LoggedEvent>> {
+        val out = mutableListOf<List<LoggedEvent>>()
+        var level = listOf(sessionId)
+        repeat(8) {
+            level = level.flatMap { dao.children(it) }.map { it.id }.ifEmpty { return out }
+            level.forEach { out += flowOf(it).value.events }
+        }
+        return out
+    }
+
     /** The composer took the [SessionLive.restoredDraft]. */
     fun consumeRestoredDraft(sessionId: String) = scope.launch { mutate(sessionId) { it.copy(restoredDraft = null) } }
 
@@ -362,6 +375,13 @@ class SessionStore @Inject constructor(
         if (live.hostId == null && ruleIdOfSession(sessionId) != null && engine.restarts.open && engine.state.value != EngineState.Ready) {
             // Circuit breaker open: automations do not restart a crash-looping engine (Doctor shows why).
             fail(sessionId, "engine", context.getString(R.string.err_engine_crash_loop), null, retryText)
+            return
+        }
+        // Checked before the engine sees the prompt (#92): dsh would move an unreachable working directory back
+        // to home for good, and the user's choice would be lost with a missing permission or SD card.
+        if (live.hostId == null) workingDirectoryProblem(sessionId)?.let { (path, why) ->
+            val message = context.getString(if (why == Workspace.Unavailable.NeedsAllFilesAccess) R.string.workdir_err_access else R.string.workdir_err_missing, path)
+            fail(sessionId, WORKDIR_ERROR, message, why.name, retryText)
             return
         }
         try {
@@ -631,6 +651,13 @@ class SessionStore @Inject constructor(
         }
         sdk.request("session/working-directory/set", buildJsonObject { put("sessionId", sessionId); put("path", path) })
     }.onFailure { if (it is kotlinx.coroutines.CancellationException) throw it; android.util.Log.w(TAG, "working directory of $sessionId", it) }.map { }
+
+    /** The conversation's working directory (pending or logged) when it cannot be used now, and why (#92). */
+    private suspend fun workingDirectoryProblem(sessionId: String): Pair<String, Workspace.Unavailable>? {
+        val path = _pendingWorkingDirectories.value[sessionId]
+            ?: flowOf(sessionId).value.events.lastOrNull { it.type == "working-directory/change" }?.data?.s("cwd") ?: return null
+        return Workspace.unavailable(path, hasAllFilesAccess(context)) { java.io.File(it).isDirectory }?.let { path to it }
+    }
 
     /** Kept when it fails (e.g. #57: the session exists but is not open yet), so the retry after the resume sends it. */
     private suspend fun sendPendingWorkingDirectory(sdk: JsonRpcPeer, sessionId: String) {

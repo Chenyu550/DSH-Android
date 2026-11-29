@@ -43,7 +43,7 @@ fun validateRule(spec: RuleSpec, knownTools: Set<String>, now: Long = System.cur
             val set = listOfNotNull(t.at, t.everyMinutes, t.onceAtEpochMs).size
             if (set != 1) p += "time trigger needs exactly one of \"at\" (HH:mm), \"everyMinutes\" (>=15) or \"onceAtEpochMs\""
             days("trigger.days", t.days)
-            if (t.everyMinutes != null && t.everyMinutes < 15) p += "everyMinutes must be at least 15 (Android limits background alarms), got ${t.everyMinutes}"
+            if (t.everyMinutes != null && t.everyMinutes < RuleSpec.MIN_EVERY_MINUTES) p += "everyMinutes must be at least ${RuleSpec.MIN_EVERY_MINUTES}, got ${t.everyMinutes}"
             if (t.onceAtEpochMs != null && t.onceAtEpochMs <= now) p += "onceAtEpochMs is in the past"
             if (t.days.isNotEmpty() && t.at == null) p += "\"days\" only applies together with \"at\""
             t.copy(at = time("trigger.at", t.at))
@@ -69,6 +69,8 @@ fun validateRule(spec: RuleSpec, knownTools: Set<String>, now: Long = System.cur
             is Condition.Charging -> c
         }
     }
+    if (spec.cooldownSeconds !in 0..RuleSpec.MAX_COOLDOWN_SECONDS) p += "cooldownSeconds must be 0..${RuleSpec.MAX_COOLDOWN_SECONDS}, got ${spec.cooldownSeconds}"
+    if (spec.dailyLimit < 0) p += "dailyLimit must be >= 0 (0 = unlimited), got ${spec.dailyLimit}"
     var allowed = spec.allowedTools.map { it.trim() }.filter { it.isNotEmpty() }
     when (val a = spec.action) {
         is RuleAction.Agent -> if (a.prompt.isBlank()) p += "agent action needs a non-empty prompt"

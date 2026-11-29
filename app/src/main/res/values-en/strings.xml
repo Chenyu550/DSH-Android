@@ -76,6 +76,8 @@
     <string name="menu_commands">Commands</string>
     <string name="menu_image">Image</string>
     <string name="menu_file">File</string>
+    <string name="menu_camera">Take photo</string>
+    <string name="camera_unavailable">No camera app available</string>
     <string name="cmd_permission">Permission</string>
     <string name="cmd_permission_desc">Switch the permission preset</string>
     <string name="cmd_model">Model</string>
@@ -98,9 +100,15 @@
     <string name="model_switched_notice">Model switched: %1$s</string>
     <string name="workdir_changed_notice">Working directory: %1$s</string>
     <string name="workdir_cmd">Working directory</string>
-    <string name="workdir_cmd_desc">Now: %1$s · pick a folder in DSH for this conversation</string>
-    <string name="workdir_outside">The working directory must be a folder inside “DSH”. Pick one there.</string>
+    <string name="workdir_cmd_desc">Now: %1$s · pick a folder for this conversation (DSH, internal storage or SD card)</string>
+    <string name="workdir_outside">Pick a folder in “DSH”, internal storage or an SD card (cloud locations have no real path).</string>
     <string name="workdir_failed">Couldn\'t change the working directory. Try again.</string>
+    <string name="workdir_err_missing">This conversation\'s working directory %1$s is missing or unreadable (SD card removed, folder moved or deleted). Retry once it\'s back, or pick another one with “/” → “Working directory”; the working directory stays as it is.</string>
+    <string name="workdir_err_access">This conversation\'s working directory %1$s is on shared storage, and DSH doesn\'t have “All files access”. Grant it to send again; the working directory stays as it is.</string>
+    <string name="workdir_err_title">Working directory unavailable</string>
+    <string name="workdir_access_body">To read and write the original files in “%1$s” and run the project\'s scripts, DSH needs “All files access”. Only this conversation works there; DSH\'s own data stays in the app.\n\nNote: shared storage has no symlinks, hard links or executable bit, so run scripts through an interpreter (e.g. sh run.sh).</string>
+    <string name="workdir_access_title">Allow access to all files?</string>
+    <string name="workdir_unreadable">DSH can\'t read this folder (e.g. another app\'s Android/data). Pick another one.</string>
     <string name="workspace_root_summary">The agent\'s working directory</string>
     <string name="workspace_open">Open working directory in Files</string>
     <string name="workspace_open_desc">The agent\'s files live here (“DSH” in the Files app and in other apps\' file pickers): view, edit and add files in place, no copies</string>
@@ -453,6 +461,20 @@
     <string name="rule_last_trigger">Last triggered</string>
     <string name="rule_allowed_tools">Tools allowed unattended</string>
     <string name="rule_recent_runs">Recent runs</string>
+    <string name="rule_limits">Run limits</string>
+    <string name="rule_interval">Interval</string>
+    <string name="rule_interval_value">Every %d min</string>
+    <string name="rule_interval_hint">In minutes, at least 1. Below 15 minutes it is only on time with the "Alarms &amp; reminders" permission, and while the phone sleeps (screen off, not moving) Android may still batch runs into fewer, later ones.</string>
+    <string name="rule_cooldown">Cooldown</string>
+    <string name="rule_cooldown_value">%d s</string>
+    <string name="rule_cooldown_none">None</string>
+    <string name="rule_cooldown_hint">In seconds, 0 = none. After a run starts, matching events within this time are ignored (one message often posts several notifications; this keeps it from running twice). For fast reactions such as a group-chat auto-reply, use 1–5 seconds.</string>
+    <string name="rule_daily_limit">Daily limit</string>
+    <string name="rule_daily_limit_value">%d runs</string>
+    <string name="rule_unlimited">Unlimited</string>
+    <string name="rule_daily_limit_hint">Most runs in any 24 hours, 0 = unlimited. More frequent agent runs use more tokens.</string>
+    <string name="rule_overlap_note">A rule never runs twice at once: events that arrive while it is still running are merged into one run right after it.</string>
+    <string name="rule_limit_invalid">Enter a whole number from %1$d to %2$d</string>
     <string name="rule_no_runs">No runs yet</string>
     <string name="open_session">Open session</string>
     <string name="delete_rule">Delete automation</string>
@@ -1053,4 +1075,33 @@
     <string name="lineage_open_source">Open the original</string>
     <string name="lineage_newer">This conversation has a newer version</string>
     <string name="lineage_open_newer">Open the newer version</string>
+    <!-- #91: session usage and cost estimate -->
+    <string name="usage_cmd">Usage</string>
+    <string name="usage_cmd_desc">%1$s tokens in this conversation</string>
+    <string name="usage_cmd_desc_cost">%1$s tokens · est. %2$s</string>
+    <string name="usage_sheet_title">This conversation\'s usage</string>
+    <string name="usage_empty">No model requests yet.</string>
+    <string name="usage_cache_write">cache write %1$s</string>
+    <string name="usage_reasoning_part">reasoning %1$s</string>
+    <string name="usage_requests">%1$d model requests</string>
+    <string name="usage_subagents">subagents %1$s</string>
+    <string name="usage_cost_estimate">Estimated cost</string>
+    <string name="usage_cost_none">No prices set yet: tokens only.</string>
+    <string name="usage_model_tokens">in %1$s · out %2$s</string>
+    <string name="usage_unpriced">no price</string>
+    <string name="usage_unknown_model">Unknown model</string>
+    <string name="usage_cost_note">Estimated from the prices in Settings → Model services (no currency conversion). For reference only: the provider\'s bill is what counts. Models without a price are left out.</string>
+    <string name="usage_remote_note">Remote conversations are priced for DeepSeek models only: the computer\'s provider settings are not on the phone.</string>
+    <string name="usage_set_prices">Set prices</string>
+    <string name="prov_price">Price (per 1M tokens)</string>
+    <string name="prov_price_input">Input</string>
+    <string name="prov_price_cached">Cache hit</string>
+    <string name="prov_price_output">Output</string>
+    <string name="prov_price_currency">Currency</string>
+    <string name="prov_price_hint">Only for the conversation\'s cost estimate (Usage); requests are unchanged. A blank cache-hit price counts as the input price.</string>
+    <string name="prov_price_hint_listed">Only for the conversation\'s cost estimate (Usage); requests are unchanged. Blank fields use the price from the model list (shown in grey).</string>
+    <string name="prov_err_price">Prices must be numbers of 0 or more</string>
+    <string name="ds_prices">Model prices</string>
+    <string name="ds_prices_unset">Not set</string>
+    <string name="ds_prices_desc">For the conversation\'s cost estimate (Usage): copy them from the official pricing page. Requests are unchanged.</string>
 </resources>

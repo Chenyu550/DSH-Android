@@ -172,6 +172,8 @@ class SettingsViewModel @Inject constructor(
     fun setEffort(e: Effort) = viewModelScope.launch { repo.setEffort(e) }
     /** 推理强度 of a third-party model as the default for new conversations (#46/#53; [level] null = the model's default). */
     fun setReasoningChoice(provider: String, model: String, level: String?) = viewModelScope.launch { repo.setReasoningChoice(provider, model, level) }
+    /** The DeepSeek models' prices (#91, the conversation's cost estimate). */
+    fun setDeepSeekPrices(prices: Map<String, io.github.jackwener.dsh.core.provider.ModelPrice>) = viewModelScope.launch { repo.setDeepSeekPrices(prices) }
     fun setTheme(t: ThemeMode) = viewModelScope.launch { repo.setTheme(t) }
     fun setWorkDetails(w: WorkDetails) = viewModelScope.launch { repo.setWorkDetails(w) }
     fun setBusySend(b: BusySend) = viewModelScope.launch { repo.setBusySend(b) }

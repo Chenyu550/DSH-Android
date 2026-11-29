@@ -405,11 +405,13 @@ private fun ErrorRow(e: TurnError, onRetry: (TurnError) -> Unit, onOpenSettings:
     val format = remember(e) { NetDiagnose.formatErrorOf(e.code, e.message) }
     // The account has not enabled the model (js patch 18): not the key, not the network.
     val unavailable = remember(e) { NetDiagnose.modelUnavailableOf(e.code, e.message) }
+    val grantAccess = if (e.kind == io.github.jackwener.dsh.core.session.WORKDIR_ERROR) rememberAllFilesAccessRequest { granted -> if (granted) onRetry(e) } else null
     val title = when {
         needsSignIn -> stringResource(R.string.acct_model_sign_in_required)
         net != null -> stringResource(R.string.net_title)
         unavailable != null -> stringResource(R.string.err_model_unavailable_title)
         accountQuota -> stringResource(R.string.acct_quota_title)
+        e.kind == io.github.jackwener.dsh.core.session.WORKDIR_ERROR -> stringResource(R.string.workdir_err_title)
         e.kind == "engine" -> stringResource(R.string.err_engine_title)
         e.kind == "engine_lost" -> stringResource(R.string.err_engine_lost_title)
         e.kind == io.github.jackwener.dsh.core.remote.RemoteErrors.KIND -> stringResource(R.string.remote_error_title)
@@ -433,7 +435,7 @@ private fun ErrorRow(e: TurnError, onRetry: (TurnError) -> Unit, onOpenSettings:
             Text(title, style = DshType.xs13.copy(fontWeight = FontWeight(600)), color = c.error)
             if (message.isNotBlank()) SelectionContainer { Text(message.take(600), style = DshType.xs13, color = c.labelSecondary) }
             if (net != null) SelectionContainer { Text(net.detail.take(300), style = DshType.mono11, color = c.labelTertiary) }
-            else if (e.code != null && e.kind != "engine" && !needsSignIn && !accountQuota) Text(e.code.take(300), style = DshType.mono11, color = c.labelTertiary)
+            else if (e.code != null && e.kind != "engine" && e.kind != io.github.jackwener.dsh.core.session.WORKDIR_ERROR && !needsSignIn && !accountQuota) Text(e.code.take(300), style = DshType.mono11, color = c.labelTertiary)
             if (e.kind == "engine" && e.code != null) Text(e.code.take(600), style = DshType.mono11, color = c.labelTertiary)
             if (retryable) Row(Modifier.padding(top = 8.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 when {
@@ -455,6 +457,12 @@ private fun ErrorRow(e: TurnError, onRetry: (TurnError) -> Unit, onOpenSettings:
                     e.kind == io.github.jackwener.dsh.core.remote.RemoteErrors.KIND -> {
                         DButton(stringResource(R.string.retry), { onRetry(e) }, size = BtnSize.Sm, icon = R.drawable.dsw_refresh_outline)
                         DButton(stringResource(R.string.remote_open_settings), { onOpenSettings("Remote") }, size = BtnSize.Sm, variant = BtnVariant.Outline)
+                    }
+                    // #92: the conversation's folder is kept; grant access (then send again), or insert the card and retry.
+                    e.kind == io.github.jackwener.dsh.core.session.WORKDIR_ERROR -> {
+                        if (grantAccess != null && e.code == io.github.jackwener.dsh.core.platform.Workspace.Unavailable.NeedsAllFilesAccess.name)
+                            DButton(stringResource(R.string.go_grant), { grantAccess() }, size = BtnSize.Sm)
+                        DButton(stringResource(R.string.retry), { onRetry(e) }, size = BtnSize.Sm, variant = BtnVariant.Outline, icon = R.drawable.dsw_refresh_outline)
                     }
                     e.kind == "engine" || e.kind == "engine_lost" -> {
                         DButton(stringResource(R.string.restart_engine_retry), { onRetry(e) }, size = BtnSize.Sm, icon = R.drawable.dsw_refresh_outline)

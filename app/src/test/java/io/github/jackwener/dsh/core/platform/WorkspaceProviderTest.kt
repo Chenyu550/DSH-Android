@@ -112,4 +112,51 @@ class WorkspaceProviderTest {
         assertEquals(File(home, "proj"), Workspace.fileOfUri(app, doc))
         assertNull(Workspace.fileOfUri(app, DocumentsContract.buildTreeDocumentUri("com.android.externalstorage.documents", "primary:Download")))
     }
+
+    @Test fun `shared-storage folders map to their real paths and back (#92)`() {
+        val primary = "/storage/emulated/0"
+        val sd = mapOf("1A2B-3C4D" to "/storage/1A2B-3C4D")
+        assertEquals("/storage/emulated/0/Projects/blog", Workspace.externalPathOf("primary:Projects/blog", primary, sd::get))
+        assertEquals("/storage/emulated/0", Workspace.externalPathOf("primary:", primary, sd::get))
+        assertEquals("/storage/emulated/0/Documents/notes", Workspace.externalPathOf("home:notes", primary, sd::get))
+        assertEquals("/storage/1A2B-3C4D/code", Workspace.externalPathOf("1A2B-3C4D:code", primary, sd::get))
+        assertNull(Workspace.externalPathOf("primary:a/../../..", primary, sd::get))
+        assertNull(Workspace.externalPathOf("raw:/storage/emulated/0/Download", primary) { null })
+        assertNull(Workspace.externalPathOf("no-colon", primary, sd::get))
+        assertEquals("primary:Projects/blog", Workspace.externalDocIdOf("/storage/emulated/0/Projects/blog/", primary, sd))
+        assertEquals("1A2B-3C4D:", Workspace.externalDocIdOf("/storage/1A2B-3C4D", primary, sd))
+        assertNull(Workspace.externalDocIdOf("/storage/emulated/01/x", primary, sd))
+    }
+
+    @Test fun `a picked folder is in DSH, on shared storage, or neither (#92)`() {
+        val app = ApplicationProvider.getApplicationContext<Application>()
+        File(home, "proj").mkdirs()
+        val inHome = Workspace.pickedDir(app, DocumentsContract.buildTreeDocumentUri(Workspace.authority(app), "home/proj"))
+        assertEquals(Workspace.PickedDir.Home(File(home, "proj")), inHome)
+        val shared = Workspace.pickedDir(app, DocumentsContract.buildTreeDocumentUri(Workspace.EXTERNAL_STORAGE_AUTHORITY, "primary:Projects/blog"))
+        assertEquals(Workspace.PickedDir.Shared(File(android.os.Environment.getExternalStorageDirectory(), "Projects/blog")), shared)
+        assertEquals("/storage/ABCD-1234/x", Workspace.pickedDir(app, DocumentsContract.buildTreeDocumentUri(Workspace.EXTERNAL_STORAGE_AUTHORITY, "ABCD-1234:x"))?.dir?.path)
+        assertNull(Workspace.pickedDir(app, DocumentsContract.buildTreeDocumentUri("com.google.android.apps.docs.storage", "acc=1;doc=x")))
+    }
+
+    @Test fun `the picker opens where the conversation works (#92)`() {
+        val app = ApplicationProvider.getApplicationContext<Application>()
+        File(home, "proj").mkdirs()
+        assertEquals(DocumentsContract.buildDocumentUri(Workspace.authority(app), "home/proj"), Workspace.pickerStart(app, File(home, "proj").path))
+        assertEquals(Workspace.rootDocumentUri(app), Workspace.pickerStart(app, null))
+        val primary = android.os.Environment.getExternalStorageDirectory().path
+        assertEquals(DocumentsContract.buildDocumentUri(Workspace.EXTERNAL_STORAGE_AUTHORITY, "primary:Projects/blog"), Workspace.pickerStart(app, "$primary/Projects/blog"))
+    }
+
+    @Test fun `an unreachable working directory says why (#92)`() {
+        val dirs = setOf("/storage/emulated/0/proj", "/data/user/0/app/files/home/blog")
+        assertEquals(Workspace.Unavailable.NeedsAllFilesAccess, Workspace.unavailable("/storage/emulated/0/proj", false, dirs::contains))
+        assertNull(Workspace.unavailable("/storage/emulated/0/proj", true, dirs::contains))
+        assertEquals(Workspace.Unavailable.Missing, Workspace.unavailable("/storage/1A2B-3C4D/code", true, dirs::contains))
+        assertEquals(Workspace.Unavailable.NeedsAllFilesAccess, Workspace.unavailable("/sdcard/x", false, dirs::contains))
+        // App storage needs no permission; a deleted folder there is missing.
+        assertNull(Workspace.unavailable("/data/user/0/app/files/home/blog", false, dirs::contains))
+        assertEquals(Workspace.Unavailable.Missing, Workspace.unavailable("/data/user/0/app/files/home/gone", false, dirs::contains))
+        assertFalse(Workspace.onSharedStorage("/storagex/a"))
+    }
 }

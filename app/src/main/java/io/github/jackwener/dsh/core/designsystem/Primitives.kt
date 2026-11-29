@@ -42,7 +42,12 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.BasicSecureTextField
 import androidx.compose.foundation.text.BasicTextField
+import androidx.compose.foundation.text.input.TextFieldDecorator
+import androidx.compose.foundation.text.input.TextFieldLineLimits
+import androidx.compose.foundation.text.input.TextFieldState
+import androidx.compose.ui.text.TextRange
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.Icon
@@ -51,6 +56,10 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.ripple
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.SideEffect
+import androidx.compose.runtime.rememberUpdatedState
+import androidx.compose.runtime.snapshotFlow
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -72,8 +81,6 @@ import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.input.KeyboardType
-import androidx.compose.ui.text.input.PasswordVisualTransformation
-import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.DpOffset
@@ -441,6 +448,11 @@ fun RiskConfirmDialog(title: String, body: String, check: String, confirm: Strin
 
 // ---- inputs -----------------------------------------------------------------------------------
 
+/**
+ * Text input on a String value. Edits through a [TextFieldState] (#90): the String/TextFieldValue BasicTextField
+ * turns hardware-keyboard arrows into focus moves. [onChange] gets the user's edits; whatever the caller keeps
+ * (trimmed, filtered, or a value set from elsewhere) is what the field shows.
+ */
 @Composable
 fun DInput(
     value: String,
@@ -453,21 +465,54 @@ fun DInput(
     minHeight: Dp = 40.dp,
 ) {
     val c = Dsh.colors
-    BasicTextField(
-        value, onChange, modifier.fillMaxWidth(),
-        singleLine = singleLine,
-        textStyle = DshType.s14.copy(color = c.labelPrimary),
-        cursorBrush = SolidColor(c.business),
-        visualTransformation = if (secret) PasswordVisualTransformation() else VisualTransformation.None,
+    val state = rememberSyncedTextFieldState(value, onChange)
+    val style = DshType.s14.copy(color = c.labelPrimary)
+    val decorator = TextFieldDecorator { inner ->
+        Box(Modifier.heightIn(min = minHeight).clip(Radius.md).background(c.bgModule).border(Hairline, c.borderL2, Radius.md)
+            .padding(horizontal = 12.dp, vertical = 9.dp), contentAlignment = Alignment.CenterStart) {
+            if (state.text.isEmpty()) Text(placeholder, style = DshType.s14, color = c.labelCaption)
+            inner()
+        }
+    }
+    if (secret) BasicSecureTextField(state, modifier.fillMaxWidth(), textStyle = style, cursorBrush = SolidColor(c.business),
+        keyboardOptions = KeyboardOptions(keyboardType = keyboardType), decorator = decorator)
+    else BasicTextField(state, modifier.fillMaxWidth(), textStyle = style, cursorBrush = SolidColor(c.business),
         keyboardOptions = KeyboardOptions(keyboardType = keyboardType),
-        decorationBox = { inner ->
-            Box(Modifier.heightIn(min = minHeight).clip(Radius.md).background(c.bgModule).border(Hairline, c.borderL2, Radius.md)
-                .padding(horizontal = 12.dp, vertical = 9.dp), contentAlignment = Alignment.CenterStart) {
-                if (value.isEmpty()) Text(placeholder, style = DshType.s14, color = c.labelCaption)
-                inner()
+        lineLimits = if (singleLine) TextFieldLineLimits.SingleLine else TextFieldLineLimits.MultiLine(), decorator = decorator)
+}
+
+/**
+ * A [TextFieldState] kept in step with a caller's String: user edits go out through [onChange], and a [value]
+ * other than the last one both sides agreed on (the caller trimmed/rejected an edit, or set it) replaces the text.
+ */
+@Composable
+fun rememberSyncedTextFieldState(value: String, onChange: (String) -> Unit): TextFieldState {
+    val state = remember { TextFieldState(value) }
+    // The text both sides last agreed on; read here so an edit the caller dropped still recomposes and is undone.
+    var agreed by remember { mutableStateOf(value) }
+    val agreedNow = agreed
+    val emit by rememberUpdatedState(onChange)
+    LaunchedEffect(state) {
+        snapshotFlow { state.text.toString() }.collect { if (it != agreed) { agreed = it; emit(it) } }
+    }
+    SideEffect {
+        if (value != agreedNow) {
+            agreed = value
+            if (!state.text.contentEquals(value)) state.edit {
+                val caret = TextSync.selectionAfter(originalText.toString(), selection, value)
+                replace(0, length, value)
+                selection = caret
             }
-        },
-    )
+        }
+    }
+    return state
+}
+
+object TextSync {
+    /** Where the selection goes when the text is replaced from outside: a caret at the end stays there, others are kept in range. */
+    fun selectionAfter(old: String, selection: TextRange, new: String): TextRange =
+        if (selection.collapsed && selection.end == old.length) TextRange(new.length)
+        else TextRange(selection.start.coerceIn(0, new.length), selection.end.coerceIn(0, new.length))
 }
 
 // ---- settings cards -----------------------------------------------------------------------------

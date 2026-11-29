@@ -26,6 +26,8 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.input.KeyboardType
@@ -79,6 +81,8 @@ import io.github.jackwener.dsh.core.provider.rankCandidates
 import io.github.jackwener.dsh.core.provider.LimitSource
 import io.github.jackwener.dsh.core.provider.ModelLimits
 import io.github.jackwener.dsh.core.provider.ModelReasoning
+import io.github.jackwener.dsh.core.provider.ModelPrice
+import io.github.jackwener.dsh.core.provider.PriceFields
 import io.github.jackwener.dsh.core.provider.ReasoningControl
 import io.github.jackwener.dsh.core.provider.ReasoningDecl
 import io.github.jackwener.dsh.core.provider.ReasoningLevels
@@ -316,19 +320,22 @@ private fun ProviderEditor(vm: SettingsViewModel, existing: ProviderConfig?, pre
     }
     val detected = remember {
         mutableStateMapOf<String, RemoteModel>().apply {
-            existing?.limits?.forEach { (m, l) -> put(m, RemoteModel(m, l.detectedContextWindow, l.detectedMaxTokens, images = l.detectedImages)) }
+            existing?.limits?.forEach { (m, l) -> put(m, RemoteModel(m, l.detectedContextWindow, l.detectedMaxTokens, images = l.detectedImages, price = l.detectedPrice)) }
         }
     }
     // 图片输入 per model: the user's choice (absent = automatic: listing, then the name; ModelVision).
     val imageOverrides = remember { mutableStateMapOf<String, Boolean>().apply { existing?.limits?.forEach { (m, l) -> l.images?.let { put(m, it) } } } }
     // 推理控制 per model (#46): the user's declaration (absent = automatic: the engine's family table; ModelReasoning.kt).
     val reasoningDecls = remember { mutableStateMapOf<String, ReasoningDecl>().apply { existing?.limits?.forEach { (m, l) -> l.reasoning?.let { put(m, it) } } } }
+    // 价格 per model (#91): the user's fields (absent = the listing's price, if any).
+    val prices = remember { mutableStateMapOf<String, PriceFields>().apply { existing?.limits?.forEach { (m, l) -> l.price?.let { put(m, PriceFields.of(it)) } } } }
     var editing by remember { mutableStateOf<String?>(null) }
     fun stored(m: String, withOverride: Boolean = true): ModelLimits {
         val o = overrides[m].takeIf { withOverride }
         val d = detected[m]
         return ModelLimits(o?.first?.let(::tokensOrNull), o?.second?.let(::tokensOrNull)?.toIntSat(), d?.contextWindow, d?.maxTokens,
-            images = imageOverrides[m].takeIf { withOverride }, detectedImages = d?.images, reasoning = reasoningDecls[m].takeIf { withOverride })
+            images = imageOverrides[m].takeIf { withOverride }, detectedImages = d?.images, reasoning = reasoningDecls[m].takeIf { withOverride },
+            price = prices[m]?.toPrice()?.takeIf { withOverride }, detectedPrice = d?.price)
     }
     fun live(m: String, withOverride: Boolean = true): EffectiveLimits =
         ThirdParty.resolve(stored(m, withOverride), tokensOrNull(ctxText), tokensOrNull(maxText)?.toIntSat())
@@ -363,7 +370,7 @@ private fun ProviderEditor(vm: SettingsViewModel, existing: ProviderConfig?, pre
      */
     fun forget(m: String) {
         offered.remove(m); selected.remove(m); manual.remove(m); missing.remove(m)
-        overrides.remove(m); imageOverrides.remove(m); reasoningDecls.remove(m); detected.remove(m); verified.remove(m)
+        overrides.remove(m); imageOverrides.remove(m); reasoningDecls.remove(m); prices.remove(m); detected.remove(m); verified.remove(m)
         if (editing == m) editing = null
         if (pendingMain == m) pendingMain = null
     }
@@ -446,6 +453,7 @@ private fun ProviderEditor(vm: SettingsViewModel, existing: ProviderConfig?, pre
         !headersValid() -> R.string.prov_err_header
         needsKey && key.isBlank() -> R.string.prov_err_key
         (listOf(ctxText, maxText) + overrides.values.flatMap { listOf(it.first, it.second) }).any { parseTokenInput(it).isFailure } -> R.string.prov_err_limits
+        prices.values.any { !it.valid } -> R.string.prov_err_price
         else -> null
     }
 
@@ -557,7 +565,7 @@ private fun ProviderEditor(vm: SettingsViewModel, existing: ProviderConfig?, pre
                 trailing = {
                     Row(verticalAlignment = Alignment.CenterVertically) {
                         IconBtn(R.drawable.dsw_edit_outline, { editing = if (editing == m) null else m }, size = 32.dp, iconSize = 14.dp,
-                            tint = if (m in overrides || m in imageOverrides || m in reasoningDecls) c.link else c.labelTertiary, contentDescription = stringResource(R.string.prov_model_limits))
+                            tint = if (m in overrides || m in imageOverrides || m in reasoningDecls || m in prices) c.link else c.labelTertiary, contentDescription = stringResource(R.string.prov_model_limits))
                         IconBtn(R.drawable.dsw_trash_outline, { forget(m) }, size = 32.dp, iconSize = 14.dp, tint = c.labelTertiary,
                             contentDescription = stringResource(R.string.prov_model_remove))
                         DCheckbox(on, { if (it) selected.add(m) else selected.remove(m) })
@@ -589,6 +597,7 @@ private fun ProviderEditor(vm: SettingsViewModel, existing: ProviderConfig?, pre
                     Text(stringResource(R.string.prov_images_hint), style = DshType.xxs12, color = c.labelTertiary)
                     ReasoningControlEditor(reasoningDecls[m], { if (it == null) reasoningDecls.remove(m) else reasoningDecls[m] = it }, responses = api == API_RESPONSES,
                         auto = existing?.let { p -> s.reasoningCatalog[ReasoningLevels.key(p.id, m)]?.takeIf { it.decl == null } })
+                    PriceEditor(prices[m] ?: PriceFields(), { if (it.isBlank) prices.remove(m) else prices[m] = it }, listed = detected[m]?.price)
                 }
             }
         }
@@ -674,3 +683,68 @@ private fun ReasoningControlEditor(decl: ReasoningDecl?, onChange: (ReasoningDec
 
 /** https:// for cloud services, or plain http:// for a gateway on the user's own LAN (#5). */
 private fun isHttpUrl(url: String) = url.startsWith("https://", ignoreCase = true) || url.startsWith("http://", ignoreCase = true)
+
+/**
+ * 价格 of one model (#91), per 1M tokens: input, cache-hit input (blank = the input price), output and
+ * the currency symbol. Only the conversation's cost estimate (用量) reads it; requests are unchanged.
+ * [listed] is what the `/models` listing stated (OpenRouter), shown as the placeholder and used while blank.
+ */
+@Composable
+internal fun PriceEditor(fields: PriceFields, onChange: (PriceFields) -> Unit, listed: ModelPrice? = null, title: String = stringResource(R.string.prov_price)) {
+    val c = Dsh.colors
+    val hint = PriceFields.of(listed)
+    Text(title, style = DshType.xxs12, color = c.labelSecondary)
+    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+        listOf(
+            Triple(R.string.prov_price_input, fields.input, hint.input) to { v: String -> fields.copy(input = v) },
+            Triple(R.string.prov_price_cached, fields.cachedInput, hint.cachedInput) to { v: String -> fields.copy(cachedInput = v) },
+            Triple(R.string.prov_price_output, fields.output, hint.output) to { v: String -> fields.copy(output = v) },
+        ).forEach { (f, set) ->
+            Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                Text(stringResource(f.first), style = DshType.xxs12, color = c.labelTertiary, maxLines = 1)
+                DInput(f.second, { onChange(set(it.trim())) }, placeholder = f.third, keyboardType = KeyboardType.Decimal)
+            }
+        }
+        Column(Modifier.weight(0.6f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+            Text(stringResource(R.string.prov_price_currency), style = DshType.xxs12, color = c.labelTertiary, maxLines = 1)
+            DInput(fields.currency, { onChange(fields.copy(currency = it.trim().take(4))) }, placeholder = listed?.currency ?: ModelPrice.DEFAULT_CURRENCY)
+        }
+    }
+    if (!fields.valid) Text(stringResource(R.string.prov_err_price), style = DshType.xxs12, color = c.error)
+    Text(stringResource(if (listed != null) R.string.prov_price_hint_listed else R.string.prov_price_hint), style = DshType.xxs12, color = c.labelTertiary)
+}
+
+/**
+ * DeepSeek's 模型价格 (#91), inside the DeepSeek card: a line naming what is set, and a dialog with
+ * [PriceEditor] per DeepSeek model. Not prefilled: the app ships no price list of its own.
+ */
+@Composable
+fun DeepSeekPrices(vm: SettingsViewModel) {
+    val c = Dsh.colors
+    val s by vm.settings.collectAsStateWithLifecycle()
+    var open by remember { mutableStateOf(false) }
+    val set = DEEPSEEK_MODELS.filter { s.deepseekPrices[it.first]?.usable == true }
+    Row(Modifier.fillMaxWidth().clip(Radius.sm).clickable { open = true }.padding(vertical = 4.dp), verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+        Text(stringResource(R.string.ds_prices), style = DshType.xs13m, color = c.labelSecondary)
+        Text(if (set.isEmpty()) stringResource(R.string.ds_prices_unset) else set.joinToString(" · ") { it.second }, Modifier.weight(1f),
+            style = DshType.xxs12, color = c.labelTertiary, textAlign = TextAlign.End, maxLines = 1, overflow = TextOverflow.Ellipsis)
+        chevron()
+    }
+    if (!open) return
+    val fields = remember { mutableStateMapOf<String, PriceFields>().apply { DEEPSEEK_MODELS.forEach { (id, _) -> put(id, PriceFields.of(s.deepseekPrices[id])) } } }
+    DDialog({ open = false }, stringResource(R.string.ds_prices), buttons = {
+        DButton(stringResource(R.string.cancel), { open = false }, variant = BtnVariant.Outline)
+        DButton(stringResource(R.string.prov_save), {
+            open = false
+            vm.setDeepSeekPrices(fields.mapNotNull { (id, f) -> f.toPrice()?.let { id to it } }.toMap())
+        }, enabled = fields.values.all { it.valid })
+    }) {
+        Text(stringResource(R.string.ds_prices_desc), style = DshType.xs13, color = c.labelTertiary)
+        DEEPSEEK_MODELS.forEach { (id, label) ->
+            Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                PriceEditor(fields[id] ?: PriceFields(), { fields[id] = it }, title = label)
+            }
+        }
+    }
+}

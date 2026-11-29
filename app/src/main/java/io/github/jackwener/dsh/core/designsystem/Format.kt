@@ -48,6 +48,20 @@ object Fmt {
         else -> n.toString()
     }
 
+    /**
+     * An estimated amount with its currency symbol (#91): two decimals from 1 up, three significant
+     * digits below (¥0.0352), `<$0.001` for a positive dust amount.
+     */
+    fun money(amount: Double, currency: String): String = when {
+        amount <= 0.0 -> "${currency}0"
+        amount < 0.001 -> "<${currency}0.001"
+        amount < 1 -> currency + java.math.BigDecimal(amount).round(java.math.MathContext(3)).stripTrailingZeros().toPlainString()
+        else -> currency + String.format(Locale.US, "%,.2f", amount)
+    }
+
+    /** Several currencies side by side (no conversion): "¥0.52 + $0.10". */
+    fun money(amounts: Map<String, Double>): String = amounts.entries.joinToString(" + ") { (cur, v) -> money(v, cur) }
+
     /** 0.853 -> "85%". */
     fun percent(ratio: Double): String = "${kotlin.math.round(ratio * 100).toInt()}%"
 

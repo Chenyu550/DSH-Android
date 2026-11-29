@@ -82,17 +82,19 @@ class RuleTools @Inject constructor(
     private companion object {
         val RULE_DOC = """
 Create an automation that runs when something happens on the phone, even while locked. Confirm the details with the user first.
-RuleSpec: {"name": str, "trigger": T, "conditions": [C...], "action": A, "allowedTools": [tool names the unattended run may use]}
+RuleSpec: {"name": str, "trigger": T, "conditions": [C...], "action": A, "allowedTools": [tool names the unattended run may use],
+ "cooldownSeconds": 60 (ignore events this soon after a run starts; not time triggers), "dailyLimit": 50 (runs per 24h, 0=unlimited)}
+Runs never overlap: events during a run merge into one follow-up run. Chat auto-reply: cooldown 1-5, higher dailyLimit.
 T (pick one, field "type"):
- {"type":"time","at":"HH:mm" (24h, e.g. "07:30"),"days":[1..7 Mon=1, empty=every day]} | {"type":"time","everyMinutes":n>=15} | {"type":"time","onceAtEpochMs":ms}
+ {"type":"time","at":"HH:mm" (24h),"days":[1..7 Mon=1, empty=every day]} | {"type":"time","everyMinutes":n>=1} | {"type":"time","onceAtEpochMs":ms}
  {"type":"wifi","connected":bool,"ssid":opt} | {"type":"bluetooth","connected":bool,"deviceName":opt}
- {"type":"power","connected":bool} | {"type":"battery_low","percent":n} (fires when the level drops to n while not charging) | {"type":"headset","plugged":bool}
- {"type":"screen","event":"on|off|unlock"} | {"type":"notification","packageName":opt,"keyword":opt} (with packageName the agent gets that app's notification text; without it, only apps on the read allowlist)
+ {"type":"power","connected":bool} | {"type":"battery_low","percent":n} (drops to n, not charging) | {"type":"headset","plugged":bool}
+ {"type":"screen","event":"on|off|unlock"} | {"type":"notification","packageName":opt,"keyword":opt} (without packageName, only allowlisted apps' text reaches the agent)
  {"type":"app_opened","packageName":str} | {"type":"geofence","lat":d,"lng":d,"radiusM":200,"enter":bool}
 C: {"type":"time_range","from":"HH:mm","to":"HH:mm"} | {"type":"days","days":[..]} | {"type":"battery","min":n,"max":n} | {"type":"charging","charging":bool}
 A: {"type":"steps","steps":[{"tool":"sound_mode","args":{"mode":"silent"}}]}  (fixed tool calls, no model, preferred when possible)
  | {"type":"agent","prompt":"what the agent should do"}  (an unattended agent run; it can only use allowedTools and cannot ask the user)
-Tools needing an unlocked screen will wait for the user to unlock; prefer tools that work while locked.
-The rule is validated before it is saved; the result lists any permission the trigger still needs.""".trim()
+Prefer tools that work while locked (others wait for an unlock).
+The result lists any permission the trigger still needs.""".trim()
     }
 }

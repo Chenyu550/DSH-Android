@@ -333,6 +333,8 @@ private fun ModelSection(vm: SettingsViewModel, onProvider: (String) -> Unit) {
             if (key.isNotEmpty()) DButton(stringResource(R.string.cancel), { key = "" }, variant = BtnVariant.Outline, size = BtnSize.Sm)
             DButton(stringResource(R.string.apply), { scope.launch { if (vm.saveKey(key) == null) key = "" } }, size = BtnSize.Sm, enabled = key.isNotBlank())
         }
+        // 模型价格 (#91): for the conversation's cost estimate, whichever credential (key or account) runs it.
+        DeepSeekPrices(vm)
     }
     ProvidersCard(vm, onProvider)
     DefaultModelCard(vm)

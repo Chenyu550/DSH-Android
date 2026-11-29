@@ -33,6 +33,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.hilt.lifecycle.viewmodel.compose.hiltViewModel
@@ -95,6 +96,8 @@ class AutomationViewModel @Inject constructor(private val hub: TriggerHub, priva
     val runs: Flow<List<RuleRunEntity>> = ruleId?.let { dao.runs(it) } ?: emptyFlow()
     fun toggle(id: Long, on: Boolean) = viewModelScope.launch { hub.setEnabled(id, on) }
     fun delete(id: Long) = viewModelScope.launch { hub.delete(id) }
+    /** Saves an edited spec (the editor only offers values validation accepts). */
+    fun save(id: Long, spec: RuleSpec) = viewModelScope.launch { runCatching { hub.update(id, spec, null) } }
 }
 
 private enum class RuleFilter { All, On, Off }
@@ -203,6 +206,7 @@ fun RuleDetailScreen(onBack: () -> Unit, onOpenSession: (String) -> Unit, vm: Au
                     }
                 }
             }
+            if (s != null) RuleLimits(s) { vm.save(r.entity.id, it) }
             SettingsGroupTitle(stringResource(R.string.rule_recent_runs))
             SettingsCard {
                 if (runs.isEmpty()) SettingsRow(stringResource(R.string.rule_no_runs), divider = false)
@@ -228,6 +232,48 @@ fun RuleDetailScreen(onBack: () -> Unit, onOpenSession: (String) -> Unit, vm: Au
         DButton(stringResource(R.string.cancel), { deleting = false }, variant = BtnVariant.Outline)
         DButton(stringResource(R.string.delete), { deleting = false; vm.delete(r.entity.id); onBack() }, variant = BtnVariant.Danger)
     }) { Text(stringResource(R.string.delete_rule_body), style = DshType.s14) }
+}
+
+private class LimitEdit(val title: Int, val hint: Int, val value: Int, val range: IntRange, val apply: (Int) -> RuleSpec)
+
+/** 运行频率: the interval of an "every N minutes" rule, the cooldown (event rules) and the daily limit (#93). */
+@Composable
+private fun RuleLimits(s: RuleSpec, onSave: (RuleSpec) -> Unit) {
+    val c = Dsh.colors
+    var editing by remember { mutableStateOf<LimitEdit?>(null) }
+    val t = s.trigger
+    SettingsGroupTitle(stringResource(R.string.rule_limits))
+    SettingsCard {
+        var first = true
+        fun divider() = !first.also { first = false }
+        (t as? Trigger.Time)?.everyMinutes?.let { m ->
+            SettingsRow(stringResource(R.string.rule_interval), stringResource(R.string.rule_interval_value, m), divider = divider(), onClick = {
+                editing = LimitEdit(R.string.rule_interval, R.string.rule_interval_hint, m, RuleSpec.MIN_EVERY_MINUTES..10_080) { v -> s.copy(trigger = t.copy(everyMinutes = v)) }
+            })
+        }
+        if (t !is Trigger.Time) SettingsRow(stringResource(R.string.rule_cooldown),
+            if (s.cooldownSeconds == 0) stringResource(R.string.rule_cooldown_none) else stringResource(R.string.rule_cooldown_value, s.cooldownSeconds), divider = divider(), onClick = {
+                editing = LimitEdit(R.string.rule_cooldown, R.string.rule_cooldown_hint, s.cooldownSeconds, 0..RuleSpec.MAX_COOLDOWN_SECONDS) { v -> s.copy(cooldownSeconds = v) }
+            })
+        SettingsRow(stringResource(R.string.rule_daily_limit),
+            if (s.dailyLimit == 0) stringResource(R.string.rule_unlimited) else stringResource(R.string.rule_daily_limit_value, s.dailyLimit), divider = divider(), onClick = {
+                editing = LimitEdit(R.string.rule_daily_limit, R.string.rule_daily_limit_hint, s.dailyLimit, 0..100_000) { v -> s.copy(dailyLimit = v) }
+            })
+    }
+    Text(stringResource(R.string.rule_overlap_note), Modifier.padding(horizontal = 4.dp, vertical = 6.dp), style = DshType.xxs12, color = c.labelCaption)
+    editing?.let { ed ->
+        var text by remember(ed) { mutableStateOf(ed.value.toString()) }
+        val v = text.toIntOrNull()?.takeIf { it in ed.range }
+        DDialog({ editing = null }, stringResource(ed.title), buttons = {
+            DButton(stringResource(R.string.cancel), { editing = null }, variant = BtnVariant.Outline)
+            DButton(stringResource(R.string.save), { if (v != null) { onSave(ed.apply(v)); editing = null } }, enabled = v != null)
+        }) {
+            DInput(text, { text = it.filter(Char::isDigit).take(6) }, keyboardType = KeyboardType.Number)
+            Spacer(Modifier.height(8.dp))
+            Text(if (v == null && text.isNotEmpty()) stringResource(R.string.rule_limit_invalid, ed.range.first, ed.range.last) else stringResource(ed.hint),
+                style = DshType.xs13, color = if (v == null && text.isNotEmpty()) c.error else c.labelTertiary)
+        }
+    }
 }
 
 fun describeTrigger(t: Trigger, zh: Boolean): String = when (t) {

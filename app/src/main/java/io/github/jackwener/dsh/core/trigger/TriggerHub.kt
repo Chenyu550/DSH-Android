@@ -40,7 +40,9 @@ import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.put
 import java.time.LocalDate
@@ -67,7 +69,7 @@ class TriggerHub @Inject constructor(
     // A failure in one rule must never take the process down (C1): log it and carry on.
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default +
         CoroutineExceptionHandler { _, e -> Log.e(TAG, "automation task failed", e) })
-    private val lastFired = ConcurrentHashMap<Long, Long>()
+    private val gates = ConcurrentHashMap<Long, RuleGate>()
     private val syncLock = Mutex()
     @Volatile private var cache: List<Pair<RuleEntity, RuleSpec>> = emptyList()
 
@@ -95,7 +97,7 @@ class TriggerHub @Inject constructor(
     }
 
     suspend fun setEnabled(id: Long, enabled: Boolean) { rules.get(id)?.let { rules.upsert(it.copy(enabled = enabled)) }; sync() }
-    suspend fun delete(id: Long) { runCatching { cancelAlarm(id); cancelGeofence(id) }; rules.delete(id); sync() }
+    suspend fun delete(id: Long) { runCatching { cancelAlarm(id); cancelGeofence(id) }; rules.delete(id); gates.remove(id); sync() }
 
     /**
      * What the rule needs but does not have right now (so it would silently never fire). Shown to the
@@ -121,6 +123,11 @@ class TriggerHub @Inject constructor(
     fun caveats(spec: RuleSpec): List<String> = buildList {
         if (spec.trigger is Trigger.Time && !context.getSystemService(AlarmManager::class.java).canExact())
             add("exact alarms are not allowed for DSH, so this time rule may fire several minutes late (grant 'Alarms & reminders' to fix)")
+        if ((spec.trigger as? Trigger.Time)?.everyMinutes?.let { it < 15 } == true)
+            add("while the phone sleeps (screen off, not moving), Android may batch runs more often than every 15 minutes into fewer, later ones")
+        (spec.trigger as? Trigger.Time)?.everyMinutes?.let { m ->
+            if (spec.dailyLimit in 1 until 1440 / m) add("dailyLimit ${spec.dailyLimit} stops it after ${spec.dailyLimit} runs in 24 hours (every $m min would be ${1440 / m}); raise it or set 0 for unlimited if that is not intended")
+        }
         if (spec.trigger is Trigger.Geofence && !playServicesGeofencing)
             add("no Google Play services: the geofence uses the platform location service and may fire minutes late")
     }
@@ -189,16 +196,42 @@ class TriggerHub @Inject constructor(
         return pct to ((i?.getIntExtra(BatteryManager.EXTRA_PLUGGED, 0) ?: 0) != 0)
     }
 
+    /**
+     * One rule's runs never overlap. An event within the rule's cooldown after a run started is
+     * dropped (a notification burst: message + group summary + updates); one arriving while a run is
+     * still going is kept, and all such events are handed to a single follow-up run when it ends —
+     * so a chat bot answers every message, in order, without parallel replies.
+     */
     private suspend fun fire(e: RuleEntity, s: RuleSpec, event: DeviceEvent) {
+        val gate = gates.computeIfAbsent(e.id) { RuleGate() }
+        // Time rules are rate-limited by their own schedule; a 1-minute alarm a few ms early must not be dropped.
+        val cooldownMs = if (s.trigger is Trigger.Time) 0L else s.cooldownSeconds * 1000L
+        when (gate.offer(event, System.currentTimeMillis(), cooldownMs)) {
+            RuleGate.Admit.Start -> {}
+            RuleGate.Admit.Queued, RuleGate.Admit.Dropped -> return
+        }
+        var events = listOf(event)
+        var entity = e; var spec = s
+        try {
+            while (true) {
+                run(entity, spec, events)
+                events = gate.next(System.currentTimeMillis())
+                if (events.isEmpty()) return
+                // The rule may have been edited, disabled or deleted while it ran.
+                entity = rules.get(e.id)?.takeIf { it.enabled } ?: return gate.reset()
+                spec = decode(entity) ?: return gate.reset()
+            }
+        } catch (ex: Throwable) {
+            gate.reset(); throw ex
+        }
+    }
+
+    private suspend fun run(e: RuleEntity, s: RuleSpec, events: List<DeviceEvent>) {
         val now = System.currentTimeMillis()
-        // Claim the debounce slot atomically before suspending: a notification burst (message + group
-        // summary, updates) must not run the same rule twice.
-        val claimed = lastFired.compute(e.id) { _, prev -> if (prev == null || now - prev >= DEBOUNCE_MS) now else prev }
-        if (claimed != now) return
-        if (rules.runsSince(e.id, now - 86_400_000L) >= DAILY_CAP) return
+        if (s.dailyLimit > 0 && rules.runsSince(e.id, now - 86_400_000L) >= s.dailyLimit) return
         rules.get(e.id)?.let { rules.upsert(it.copy(lastFiredAt = now)) }
         val sessionId = "$AUTO_SESSION_PREFIX${e.id}_${UUID.randomUUID()}"
-        Log.i(TAG, "rule ${e.id} '${s.name}' fired by $event")
+        Log.i(TAG, "rule ${e.id} '${s.name}' fired by $events")
         val outcome = try {
             when (val a = s.action) {
                 is RuleAction.Steps -> {
@@ -212,7 +245,9 @@ class TriggerHub @Inject constructor(
                     failure?.let { "failed: $it" } ?: "ok"
                 }
                 is RuleAction.Agent -> {
-                    sessions.get().prompt(sessionId, "[Automation \"${s.name}\" triggered by ${describe(s, event)}]\n${a.prompt}", ruleId = e.id)
+                    val cause = if (events.size == 1) describe(s, events[0])
+                        else "${events.size} events (they arrived while the previous run was busy):\n" + events.map { "- ${describe(s, it)}" }.joinToString("\n")
+                    sessions.get().prompt(sessionId, "[Automation \"${s.name}\" triggered by $cause]\n${a.prompt}", ruleId = e.id)
                     "started"
                 }
             }
@@ -224,6 +259,8 @@ class TriggerHub @Inject constructor(
         rules.insertRun(RuleRunEntity(ruleId = e.id, firedAt = now, sessionId = sessionId.takeIf { s.action is RuleAction.Agent }, outcome = outcome))
         if (outcome != "started") Notifications.post(context, Notifications.CHANNEL_TASKS, e.id.toInt() + 1000,
             context.getString(R.string.notif_rule_ran, s.name), outcome, null)
+        // The agent's turn goes on after session/prompt returns: the run lasts until the session is idle.
+        if (outcome == "started") withTimeoutOrNull(AGENT_RUN_MAX_MS) { sessions.get().state(sessionId).first { !it.running } }
     }
 
     private suspend fun describe(s: RuleSpec, e: DeviceEvent) = when (e) {
@@ -259,8 +296,8 @@ class TriggerHub @Inject constructor(
         t.onceAtEpochMs?.let { return it.takeIf { it > now } }
         t.everyMinutes?.let { m ->
             // Anchored to the last run (or creation), so re-syncing on every app start or edit does not
-            // keep pushing the next run into the future. A missed run fires a minute from now.
-            val period = m.coerceAtLeast(15) * 60_000L
+            // keep pushing the next run into the future. A missed run (phone off, app updated) fires within a minute.
+            val period = m.coerceAtLeast(RuleSpec.MIN_EVERY_MINUTES) * 60_000L
             val anchor = e.lastFiredAt ?: e.createdAt
             val due = anchor + period
             return if (due > now) due else now + 60_000L
@@ -334,8 +371,8 @@ class TriggerHub @Inject constructor(
 
     private companion object {
         const val TAG = "TriggerHub"
-        const val DEBOUNCE_MS = 60_000L
-        const val DAILY_CAP = 50
+        /** A stuck agent run stops holding back the rule's next run after this long. */
+        const val AGENT_RUN_MAX_MS = 30 * 60_000L
     }
 }
 
