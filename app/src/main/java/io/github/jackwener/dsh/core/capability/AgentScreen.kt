@@ -29,27 +29,41 @@ import java.util.concurrent.atomic.AtomicInteger
 import javax.inject.Inject
 import javax.inject.Singleton
 
-/** One task as the shell service reports it (IShellService.tasks). */
-data class TaskRow(val taskId: Int, val displayId: Int, val packageName: String, val topActivity: String, val standard: Boolean, val visible: Boolean?) {
+/** One task as the shell service reports it (IShellService.tasks). [windowingMode]: WindowConfiguration.WINDOWING_MODE_*, null when the ROM does not tell. */
+data class TaskRow(
+    val taskId: Int, val displayId: Int, val packageName: String, val topActivity: String, val standard: Boolean, val visible: Boolean?,
+    val windowingMode: Int? = null,
+) {
+    /** In a small floating window, picture-in-picture or split screen: only the user puts a task there. */
+    val windowed get() = windowingMode == PINNED || windowingMode == FREEFORM || windowingMode == MULTI_WINDOW
+
     companion object {
+        private const val PINNED = 2
+        private const val FREEFORM = 5
+        private const val MULTI_WINDOW = 6
+
         fun parse(raw: String?): List<TaskRow> = raw.orEmpty().lineSequence().mapNotNull { l ->
             val p = l.split('\t')
             if (p.size < 6) return@mapNotNull null
             TaskRow(p[0].toIntOrNull() ?: return@mapNotNull null, p[1].toIntOrNull() ?: return@mapNotNull null, p[2], p[3], p[4] == "1",
-                when (p[5]) { "1" -> true; "0" -> false; else -> null })
+                when (p[5]) { "1" -> true; "0" -> false; else -> null },
+                p.getOrNull(6)?.toIntOrNull()?.takeIf { it >= 0 })
         }.toList()
 
         /** [pkg] is what the user is looking at on the main screen (a visible task, or the top one when visibility is unknown). */
         fun inUseOnMain(rows: List<TaskRow>, pkg: String): Boolean =
             rows.filter { it.displayId == Display.DEFAULT_DISPLAY }.withIndex().any { (i, t) -> t.packageName == pkg && (t.visible ?: (i == 0)) }
 
+        /** The main screen's top task, looking past the user's small windows ([windowed]). */
+        fun mainTop(rows: List<TaskRow>): TaskRow? = rows.firstOrNull { it.displayId == Display.DEFAULT_DISPLAY && !it.windowed }
+
         /**
-         * The task an agent action opened on the user's screen: the main screen's top task changed
+         * The task an agent action opened on the user's screen: the main screen's top task ([mainTop]) changed
          * since [topBefore], is an ordinary app (not home/recents, not [excluded]) and did not come
          * from the agent display by a takeover ([handedOver]). Null when nothing spilled over.
          */
         fun spilled(rows: List<TaskRow>, topBefore: Int?, excluded: Set<String>, handedOver: Int?): TaskRow? {
-            val top = rows.firstOrNull { it.displayId == Display.DEFAULT_DISPLAY } ?: return null
+            val top = mainTop(rows) ?: return null
             if (top.taskId == topBefore || top.taskId == handedOver || !top.standard || top.packageName.isEmpty() || top.packageName in excluded) return null
             return top
         }
@@ -351,13 +365,14 @@ class AgentScreen @Inject constructor(
 
     suspend fun watch(sessionId: String): Watch? {
         if (current(sessionId) == null) return null
-        return Watch(tasks().firstOrNull { it.displayId == Display.DEFAULT_DISPLAY }?.taskId, SystemClock.elapsedRealtime())
+        return Watch(TaskRow.mainTop(tasks())?.taskId, SystemClock.elapsedRealtime())
     }
 
     /**
      * An app the action opened on the user's screen (a payment app opened from a button) is moved back
      * to the agent screen; only moved, never reopened, so the app that opened it stays its caller.
-     * A system chooser stays with the user. Checked now and, in the background, until 3 s after the action.
+     * A system chooser stays with the user, and so does a small window (#116: a ROM's sidebar opens one without
+     * any click event reaching us). Checked now and, in the background, until 3 s after the action.
      * Returns a model-facing note, or null.
      */
     suspend fun pullBack(sessionId: String, w: Watch?): String? {

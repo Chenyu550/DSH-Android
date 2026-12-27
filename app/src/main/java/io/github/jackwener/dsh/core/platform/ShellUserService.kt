@@ -2,6 +2,7 @@ package io.github.jackwener.dsh.core.platform
 
 import android.annotation.SuppressLint
 import android.content.ComponentName
+import android.content.res.Configuration
 import android.graphics.Bitmap
 import android.graphics.PixelFormat
 import android.hardware.display.DisplayManager
@@ -212,12 +213,16 @@ class ShellUserService : IShellService.Stub() {
         val f = { name: String -> runCatching { taskInfo.getField(name) }.getOrNull() }
         val id = f("taskId")!!; val display = f("displayId")!!
         val top = f("topActivity"); val base = f("baseActivity"); val type = f("topActivityType"); val visible = f("isVisible")
+        val config = f("configuration")
+        val windowConfig = runCatching { Configuration::class.java.getField("windowConfiguration") }.getOrNull()
+        val windowingMode = windowConfig?.let { w -> runCatching { w.type.getMethod("getWindowingMode") }.getOrNull() }
         allTasks().joinToString("\n") { t ->
             val topC = top?.get(t) as? ComponentName
             val pkg = topC?.packageName ?: (base?.get(t) as? ComponentName)?.packageName ?: ""
             val standard = type?.getInt(t)?.let { it == 0 || it == 1 } ?: true // ACTIVITY_TYPE_UNDEFINED / STANDARD
             val vis = visible?.getBoolean(t)?.let { if (it) 1 else 0 } ?: -1
-            "${id.getInt(t)}\t${display.getInt(t)}\t$pkg\t${topC?.className ?: ""}\t${if (standard) 1 else 0}\t$vis"
+            val mode = runCatching { windowingMode?.invoke(windowConfig.get(config?.get(t))) as? Int }.getOrNull() ?: -1
+            "${id.getInt(t)}\t${display.getInt(t)}\t$pkg\t${topC?.className ?: ""}\t${if (standard) 1 else 0}\t$vis\t$mode"
         }
     } catch (t: Throwable) {
         Log.w(TAG, "tasks failed", t); null
