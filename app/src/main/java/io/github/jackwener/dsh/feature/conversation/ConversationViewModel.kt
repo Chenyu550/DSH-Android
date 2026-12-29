@@ -69,7 +69,7 @@ enum class SessionView { Chat, Trajectory }
 open class ConversationController(
     protected val store: SessionStore,
     private val engine: EngineManager,
-    private val settingsRepo: SettingsRepository,
+    protected val settingsRepo: SettingsRepository,
     protected val remoteHosts: RemoteHostStore,
     protected val remotes: RemoteEngines,
 ) : ViewModel() {
@@ -275,6 +275,9 @@ class HomeViewModel @Inject constructor(
             }
         }
     }
+
+    /** Shows or folds away the session list on a wide window (#122); kept for the next start. */
+    fun setSidebarOpen(on: Boolean) = viewModelScope.launch { settingsRepo.setSidebarOpen(on) }
 
     override fun newSession() {
         super.newSession()

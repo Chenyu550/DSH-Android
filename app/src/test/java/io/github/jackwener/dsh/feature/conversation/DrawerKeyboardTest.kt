@@ -30,6 +30,7 @@ import org.robolectric.Robolectric
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.annotation.Config
 import org.robolectric.annotation.GraphicsMode
+import org.robolectric.annotation.SQLiteMode
 import org.robolectric.shadows.ShadowLooper
 import org.robolectric.util.ReflectionHelpers
 
@@ -37,6 +38,7 @@ import org.robolectric.util.ReflectionHelpers
 @RunWith(RobolectricTestRunner::class)
 @Config(application = Application::class, sdk = [36])
 @GraphicsMode(GraphicsMode.Mode.LEGACY)
+@Suppress("DEPRECATION") @SQLiteMode(SQLiteMode.Mode.LEGACY)
 class DrawerKeyboardTest {
     @Test fun `opening the drawer drops the composer's focus and keeps the draft`() {
         val state = ComposerState()

@@ -52,7 +52,6 @@ import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.unit.Constraints
-import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.contentDescription
@@ -84,6 +83,7 @@ import io.github.jackwener.dsh.core.designsystem.Tone
 import io.github.jackwener.dsh.core.designsystem.copyText
 import io.github.jackwener.dsh.core.designsystem.elevated
 import io.github.jackwener.dsh.core.designsystem.pressable
+import io.github.jackwener.dsh.core.designsystem.readable
 import io.github.jackwener.dsh.core.session.Block
 import io.github.jackwener.dsh.core.session.CardRules
 import io.github.jackwener.dsh.feature.conversation.cards.CardHost
@@ -199,18 +199,18 @@ fun ChatStream(
             }
         },
             state = listState, contentPadding = PaddingValues(horizontal = 16.dp, vertical = 16.dp)) {
-            if (!lineage.isEmpty) item(key = "lineage") { LineageRow(lineage, onOpenSession) }
+            if (!lineage.isEmpty) item(key = "lineage") { Box(Modifier.readable()) { LineageRow(lineage, onOpenSession) } }
             // Forking needs the conversation at rest (no turn running, no fork being made).
             val turnActions = actions?.takeIf { !live.running }
             items(conv.turns, key = { it.key }) { turn ->
                 val isLast = turn === conv.turns.last()
-                TurnView(turn, isLast, live, details, onInspect, onRetry, onOpenSettings, onContinue, compact,
-                    actions?.let { a -> TurnActions(a, conv.turns, turn, enabled = turnActions != null) })
+                Box(Modifier.readable()) { TurnView(turn, isLast, live, details, onInspect, onRetry, onOpenSettings, onContinue, compact,
+                    actions?.let { a -> TurnActions(a, conv.turns, turn, enabled = turnActions != null) }) }
             }
             // Sent into the running turn, not logged yet: the logged user/message takes its place.
-            items(live.steers, key = { "steer/${it.id}" }) { PendingSteer(it) }
+            items(live.steers, key = { "steer/${it.id}" }) { Box(Modifier.readable()) { PendingSteer(it) } }
             item(key = "tail") {
-                Box(Modifier.fillMaxWidth().heightIn(min = 8.dp)) {
+                Box(Modifier.readable().heightIn(min = 8.dp)) {
                     if (live.running) RunningIndicator(live, conv.turns.lastOrNull())
                 }
             }
@@ -379,7 +379,6 @@ private fun TurnHeader(turn: Turn, open: Boolean, onToggle: () -> Unit) {
 private fun UserMessage(u: UserMsg, compact: Boolean, actions: TurnActions?) {
     val c = Dsh.colors
     val context = LocalContext.current
-    val maxW = (LocalConfiguration.current.screenWidthDp * 0.82f).dp
     var menu by remember { mutableStateOf(false) }
     val haptics = androidx.compose.ui.platform.LocalHapticFeedback.current
     val longPress = actions?.let { { haptics.performHapticFeedback(androidx.compose.ui.hapticfeedback.HapticFeedbackType.LongPress); menu = true } }
@@ -388,7 +387,7 @@ private fun UserMessage(u: UserMsg, compact: Boolean, actions: TurnActions?) {
             Column(horizontalAlignment = Alignment.End) {
                 // The attached images as thumbnails (#102); a remote conversation's are on its computer.
                 val thumbs = if (LocalImageScope.current.remote) emptyList() else u.imageRefs
-                if (thumbs.isNotEmpty()) AttachmentImages(thumbs, Modifier.widthIn(max = maxW).padding(bottom = 8.dp)
+                if (thumbs.isNotEmpty()) AttachmentImages(thumbs, Modifier.bubbleWidth().padding(bottom = 8.dp)
                     .then(longPress?.let { Modifier.longPress(it) } ?: Modifier), maxHeight = 160.dp, end = true)
                 val tagged = if (thumbs.isEmpty()) u.images else 0
                 if (tagged > 0 || u.files > 0) {
@@ -397,7 +396,7 @@ private fun UserMessage(u: UserMsg, compact: Boolean, actions: TurnActions?) {
                         if (u.files > 0) Tag(stringResource(R.string.files_n, u.files))
                     }
                 }
-                if (u.text.isNotBlank()) UserBubble(u.text, Modifier.widthIn(max = maxW), onLongPress = longPress)
+                if (u.text.isNotBlank()) UserBubble(u.text, Modifier.bubbleWidth(), onLongPress = longPress)
             }
             if (actions != null) DMenu(menu, { menu = false }) {
                 MenuItem(stringResource(R.string.msg_edit), { menu = false; actions.edit(u) }, R.drawable.dsw_edit_outline,
@@ -416,6 +415,13 @@ private fun UserMessage(u: UserMsg, compact: Boolean, actions: TurnActions?) {
             if (actions?.enabled == true) IconBtn(R.drawable.dsw_edit_outline, { actions.edit(u) }, iconSize = 15.dp, tint = c.labelTertiary, contentDescription = stringResource(R.string.msg_edit))
         }
     }
+}
+
+/** At most 82% of the pane the message stands in (its 16 dp side margins included), however wide the screen is (#122). */
+internal fun Modifier.bubbleWidth(): Modifier = layout { m, cs ->
+    val max = if (cs.hasBoundedWidth) ((cs.maxWidth + 32.dp.roundToPx()) * 0.82f).toInt().coerceAtMost(cs.maxWidth) else cs.maxWidth
+    val p = m.measure(cs.copy(minWidth = cs.minWidth.coerceAtMost(max), maxWidth = max))
+    layout(p.width, p.height) { p.place(0, 0) }
 }
 
 /** A long press (no ripple, no tap action): the message menu. */
@@ -462,10 +468,9 @@ private const val USER_FOLD_LINES = 5
 /** A message steered into the running turn that dsh has not logged yet: the user bubble, dimmed, with its state. */
 @Composable
 private fun PendingSteer(m: SteerMessage) {
-    val maxW = (LocalConfiguration.current.screenWidthDp * 0.82f).dp
     Column(Modifier.fillMaxWidth().padding(bottom = 12.dp).alpha(0.6f), horizontalAlignment = Alignment.End) {
         if (m.images > 0) Tag(stringResource(R.string.images_n, m.images), modifier = Modifier.padding(bottom = 8.dp))
-        if (m.text.isNotBlank()) UserBubble(m.text, Modifier.widthIn(max = maxW))
+        if (m.text.isNotBlank()) UserBubble(m.text, Modifier.bubbleWidth())
         Spacer(Modifier.height(6.dp))
         Tag(stringResource(R.string.steer_pending), Tone.Neutral)
     }

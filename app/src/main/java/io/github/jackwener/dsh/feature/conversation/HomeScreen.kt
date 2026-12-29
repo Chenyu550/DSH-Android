@@ -2,12 +2,23 @@ package io.github.jackwener.dsh.feature.conversation
 
 import androidx.activity.compose.BackHandler
 import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.expandHorizontally
+import androidx.compose.animation.shrinkHorizontally
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxScope
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.WindowInsetsSides
+import androidx.compose.foundation.layout.consumeWindowInsets
+import androidx.compose.foundation.layout.fillMaxHeight
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.navigationBars
+import androidx.compose.foundation.layout.only
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -37,12 +48,15 @@ import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.movableContentOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.saveable.rememberSaveableStateHolder
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.res.stringResource
@@ -57,19 +71,23 @@ import io.github.jackwener.dsh.R
 import io.github.jackwener.dsh.core.data.Settings
 import io.github.jackwener.dsh.core.designsystem.Dsh
 import io.github.jackwener.dsh.core.designsystem.DshType
+import io.github.jackwener.dsh.core.designsystem.Hairline
 import io.github.jackwener.dsh.core.designsystem.IconBtn
+import io.github.jackwener.dsh.core.designsystem.LocalFold
 import io.github.jackwener.dsh.core.designsystem.Segmented
 import io.github.jackwener.dsh.core.designsystem.Tag
 import io.github.jackwener.dsh.core.designsystem.Tone
 import io.github.jackwener.dsh.core.designsystem.Whale
+import io.github.jackwener.dsh.core.designsystem.readable
+import io.github.jackwener.dsh.core.designsystem.windowSize
 import io.github.jackwener.dsh.core.session.Conversation
 import io.github.jackwener.dsh.core.session.SessionLive
 import io.github.jackwener.dsh.feature.trajectory.TrajectoryView
 import kotlinx.coroutines.launch
 
 /**
- * The single home screen: the conversation, with the dsh sidebar as a modal drawer and a
- * 对话 / 轨迹 toggle for the same session.
+ * The single home screen: the conversation, with the dsh sidebar as a modal drawer (beside it on a
+ * wide window, [HomeLayout]) and a 对话 / 轨迹 toggle for the same session.
  */
 @Composable
 fun HomeScreen(vm: HomeViewModel, onSettings: (String?) -> Unit, onAutomation: () -> Unit, onPanel: (String) -> Unit = {}) {
@@ -89,34 +107,73 @@ fun HomeScreen(vm: HomeViewModel, onSettings: (String?) -> Unit, onAutomation: (
     LifecycleEventEffect(Lifecycle.Event.ON_PAUSE) {
         io.github.jackwener.dsh.core.session.PanelSession.leftApp(context, vm.id.takeIf { !vm.conversation.value.isEmpty })
     }
-    ModalNavigationDrawer(
-        drawerState = drawer,
-        scrimColor = c.scrim,
-        drawerContent = {
-            ModalDrawerSheet(Modifier.width(300.dp), drawerShape = RoundedCornerShape(topEnd = 20.dp, bottomEnd = 20.dp),
-                drawerContainerColor = c.sidebar, drawerTonalElevation = 0.dp, windowInsets = androidx.compose.foundation.layout.WindowInsets(0)) {
-                SessionDrawer(
-                    sessions, status, currentId,
-                    onNew = { vm.newSession(null); scope.launch { drawer.close() } },
-                    onOpen = { vm.open(it); scope.launch { drawer.close() } },
-                    onAutomation = { scope.launch { drawer.close() }; onAutomation() },
-                    panels = vm.panelPages.collectAsStateWithLifecycle().value,
-                    onPanel = { id -> scope.launch { drawer.close() }; onPanel(id) },
-                    onSettings = { section -> scope.launch { drawer.close() }; onSettings(section) },
-                    onClose = { scope.launch { drawer.close() } },
-                    onRename = vm::rename, onPin = vm::pin, onMute = vm::mute, onArchive = vm::archive, onDelete = vm::delete,
-                    workspace = {
-                        val ws by vm.workspace.collectAsStateWithLifecycle()
-                        val hosts by vm.hosts.collectAsStateWithLifecycle()
-                        val states by vm.remoteStates.collectAsStateWithLifecycle()
-                        WorkspaceSwitcher(ws, hosts, states, onSelect = { vm.setWorkspace(it) },
-                            onManage = { scope.launch { drawer.close() }; onSettings("Remote") })
-                    },
-                )
+    // Wide windows (#122): the list stands beside the conversation, the trajectory opens on its other side.
+    val settings by vm.settings.collectAsStateWithLifecycle()
+    val view by vm.view.collectAsStateWithLifecycle()
+    val layout = HomeLayout.of(windowSize(), LocalFold.current, settings.sidebarOpen, trajectory = view == SessionView.Trajectory)
+    LaunchedEffect(layout.docked) { if (layout.docked) drawer.snapTo(DrawerValue.Closed) }
+    val goSettings by rememberUpdatedState(onSettings)
+    val goAutomation by rememberUpdatedState(onAutomation)
+    val goPanel by rememberUpdatedState(onPanel)
+    // Movable: folding or unfolding with a search, a menu or a rename dialog open in the list keeps it.
+    val sidebar = remember(vm, drawer) {
+        movableContentOf { onClose: (() -> Unit)? ->
+            SessionDrawer(
+                sessions, status, currentId,
+                onNew = { vm.newSession(null); scope.launch { drawer.close() } },
+                onOpen = { vm.open(it); scope.launch { drawer.close() } },
+                onAutomation = { scope.launch { drawer.close() }; goAutomation() },
+                panels = vm.panelPages.collectAsStateWithLifecycle().value,
+                onPanel = { id -> scope.launch { drawer.close() }; goPanel(id) },
+                onSettings = { section -> scope.launch { drawer.close() }; goSettings(section) },
+                onClose = onClose,
+                onRename = vm::rename, onPin = vm::pin, onMute = vm::mute, onArchive = vm::archive, onDelete = vm::delete,
+                workspace = {
+                    val ws by vm.workspace.collectAsStateWithLifecycle()
+                    val hosts by vm.hosts.collectAsStateWithLifecycle()
+                    val states by vm.remoteStates.collectAsStateWithLifecycle()
+                    WorkspaceSwitcher(ws, hosts, states, onSelect = { vm.setWorkspace(it) },
+                        onManage = { scope.launch { drawer.close() }; goSettings("Remote") })
+                },
+            )
+        }
+    }
+    // The conversation keeps one place in the tree whatever the layout, so nothing in it restarts when the window changes.
+    Row(Modifier.fillMaxSize().background(c.bgBase)) {
+        if (layout.docked) {
+            var width by remember { mutableStateOf(layout.sidebar) }
+            if (layout.sidebar > 0.dp) width = layout.sidebar
+            AnimatedVisibility(layout.sidebar > 0.dp, enter = expandHorizontally() + fadeIn(), exit = shrinkHorizontally() + fadeOut()) {
+                Row {
+                    Box(Modifier.width(width).consumeWindowInsets(WindowInsets.navigationBars.only(WindowInsetsSides.Right))) {
+                        sidebar(if (layout.sidebarPinned) null else ({ vm.setSidebarOpen(false) }))
+                    }
+                    if (layout.sidebarPinned) Spacer(Modifier.width(layout.gap))
+                }
             }
-        },
-    ) {
-        ConversationPane(vm, onMenu = { scope.launch { drawer.open() } }, onSettings = onSettings, onAutomation = onAutomation)
+        }
+        ModalNavigationDrawer(
+            modifier = Modifier.weight(1f).clipToBounds(),
+            drawerState = drawer,
+            gesturesEnabled = !layout.docked,
+            scrimColor = c.scrim,
+            drawerContent = {
+                // Same width without the list, so the drawer's closed position holds.
+                if (layout.docked) Spacer(Modifier.width(300.dp))
+                else ModalDrawerSheet(Modifier.width(300.dp), drawerShape = RoundedCornerShape(topEnd = 20.dp, bottomEnd = 20.dp),
+                    drawerContainerColor = c.sidebar, drawerTonalElevation = 0.dp, windowInsets = WindowInsets(0)) {
+                    sidebar { scope.launch { drawer.close() } }
+                }
+            },
+        ) {
+            val insets = if (layout.sidebar > 0.dp) Modifier.consumeWindowInsets(WindowInsets.navigationBars.only(WindowInsetsSides.Left)) else Modifier
+            Box(insets) {
+                ConversationPane(vm, layout, onMenu = {
+                    if (!layout.docked) scope.launch { drawer.open() }
+                    else { if (layout.sidebarYields) vm.view.value = SessionView.Chat; vm.setSidebarOpen(true) }
+                }, onSettings = onSettings, onAutomation = onAutomation)
+            }
+        }
     }
 }
 
@@ -134,7 +191,7 @@ internal fun DrawerTakesKeyboard(drawer: DrawerState) {
 }
 
 @Composable
-private fun ConversationPane(vm: HomeViewModel, onMenu: () -> Unit, onSettings: (String?) -> Unit, onAutomation: () -> Unit) {
+private fun ConversationPane(vm: HomeViewModel, layout: HomeLayout, onMenu: () -> Unit, onSettings: (String?) -> Unit, onAutomation: () -> Unit) {
     val c = Dsh.colors
     val live by vm.live.collectAsStateWithLifecycle()
     val conv by vm.conversation.collectAsStateWithLifecycle()
@@ -164,7 +221,8 @@ private fun ConversationPane(vm: HomeViewModel, onMenu: () -> Unit, onSettings: 
     CompositionLocalProvider(LocalReducedMotion provides (LocalReducedMotion.current || waitingOnUser)) {
     Column(Modifier.fillMaxSize().background(c.bgBase).statusBarsPadding()) {
         Row(Modifier.fillMaxWidth().height(52.dp).padding(horizontal = 6.dp), verticalAlignment = Alignment.CenterVertically) {
-            IconBtn(R.drawable.dsw_panel_left_outline, onMenu, size = 40.dp, iconSize = 18.dp, tint = c.labelPrimary, contentDescription = stringResource(R.string.open_sidebar))
+            if (layout.sidebar > 0.dp) Spacer(Modifier.width(10.dp))
+            else IconBtn(R.drawable.dsw_panel_left_outline, onMenu, size = 40.dp, iconSize = 18.dp, tint = c.labelPrimary, contentDescription = stringResource(R.string.open_sidebar))
             Text(if (empty) "" else live.title.ifBlank { conv.turns.firstOrNull()?.user?.text?.lineSequence()?.firstOrNull() ?: stringResource(R.string.new_session) },
                 Modifier.weight(1f).padding(horizontal = 4.dp), style = DshType.s14m, color = c.labelPrimary, maxLines = 1, overflow = TextOverflow.Ellipsis)
             // Remote mode (#51): which computer this conversation runs on, and its link.
@@ -182,48 +240,71 @@ private fun ConversationPane(vm: HomeViewModel, onMenu: () -> Unit, onSettings: 
             if (!empty) IconBtn(R.drawable.dsw_new_chat_outline, { vm.newSession(null) }, size = 40.dp, iconSize = 18.dp, tint = c.labelPrimary, contentDescription = stringResource(R.string.new_session))
         }
         val agentDisplay by vm.agentDisplay.collectAsStateWithLifecycle()
-        agentDisplay?.takeIf { live.running }?.let { AgentPreview(vm, it) }
+        agentDisplay?.takeIf { live.running }?.let { Box(Modifier.readable()) { AgentPreview(vm, it) } }
         // Each conversation's list position and tail-following outlive 轨迹 and switching away (#76).
         val streams = rememberSaveableStateHolder()
+        // The trajectory takes the conversation's place, or opens beside it (#122).
+        val trajectory = view == SessionView.Trajectory
+        val covered = trajectory && !layout.beside
         Box(Modifier.weight(1f).fillMaxWidth()) {
-            AnimatedContent(Triple(view, empty, live.sessionId), transitionSpec = { fadeIn() togetherWith fadeOut() }, label = "pane") { (v, isEmpty, sid) ->
-                when {
-                    v == SessionView.Trajectory -> TrajectoryView(vm)
-                    isEmpty -> EmptyHero(vm, composer, settings, live, conv, onAutomation, onSettings)
-                    // One list state per session, so positions never leak across sessions.
-                    else -> streams.SaveableStateProvider("chat/$sid") {
-                        // Freeze outgoing pane's snapshot during crossfade so switching sessions never overwrites its saved scroll state (#76).
-                        var snap by remember { mutableStateOf(Triple(conv, live, lineage)) }
-                        if (live.sessionId == sid) snap = Triple(conv, live, lineage)
-                        val (paneConv, paneLive, paneLineage) = snap
-                        ChatStream(paneConv, paneLive, settings.workDetails, rememberLazyListState(), onInspect = vm::inspect, onRetry = vm::retry, onContinue = { vm.continueTask() }, onOpenSettings = { onSettings(it) }, modifier = Modifier.fillMaxSize(),
-                            // A computer's stock dsh has no fork (android/session/fork, #51): no 编辑 / 重试 / 分叉 there.
-                            actions = actions.takeIf { paneLive.hostId == null }, lineage = paneLineage, onOpenSession = vm::open,
-                            cards = remember(paneLive.sessionId, paneLive.hostId, composer) {
-                                vm.cardHost(paneLive.sessionId, paneLive.hostId != null, { composer.text = listOf(composer.text, it).filter(String::isNotBlank).joinToString("\n") }, onAutomation)
-                            })
+            Column(Modifier.fillMaxSize().padding(end = if (layout.beside) layout.side + layout.gap else 0.dp)) {
+                Box(Modifier.weight(1f).fillMaxWidth()) {
+                    AnimatedContent(Triple(covered, empty, live.sessionId), transitionSpec = { fadeIn() togetherWith fadeOut() }, label = "pane") { (hidden, isEmpty, sid) ->
+                        when {
+                            hidden -> Box(Modifier.fillMaxSize())
+                            isEmpty -> EmptyHero(vm, composer, settings, live, conv, onAutomation, onSettings, lowerHalf = layout.dockMin > 0.dp)
+                            // One list state per session, so positions never leak across sessions.
+                            else -> streams.SaveableStateProvider("chat/$sid") {
+                                // Freeze outgoing pane's snapshot during crossfade so switching sessions never overwrites its saved scroll state (#76).
+                                var snap by remember { mutableStateOf(Triple(conv, live, lineage)) }
+                                if (live.sessionId == sid) snap = Triple(conv, live, lineage)
+                                val (paneConv, paneLive, paneLineage) = snap
+                                ChatStream(paneConv, paneLive, settings.workDetails, rememberLazyListState(), onInspect = vm::inspect, onRetry = vm::retry, onContinue = { vm.continueTask() }, onOpenSettings = { onSettings(it) }, modifier = Modifier.fillMaxSize(),
+                                    // A computer's stock dsh has no fork (android/session/fork, #51): no 编辑 / 重试 / 分叉 there.
+                                    actions = actions.takeIf { paneLive.hostId == null }, lineage = paneLineage, onOpenSession = vm::open,
+                                    cards = remember(paneLive.sessionId, paneLive.hostId, composer) {
+                                        vm.cardHost(paneLive.sessionId, paneLive.hostId != null, { composer.text = listOf(composer.text, it).filter(String::isNotBlank).joinToString("\n") }, onAutomation)
+                                    })
+                            }
+                        }
                     }
                 }
+                if (!empty && !covered) BottomDock(vm, composer, settings, live, conv, onAutomation, onSettings, layout.dockMin)
             }
-        }
-        if (!empty && view == SessionView.Chat) BottomDock(vm, composer, settings, live, conv, onAutomation, onSettings)
-        else if (view == SessionView.Trajectory) {
-            // Trajectory has no composer: keep the run stoppable from here.
-            if (live.running) Box(Modifier.fillMaxWidth().navigationBarsPadding().padding(8.dp), contentAlignment = Alignment.Center) {
-                io.github.jackwener.dsh.core.designsystem.DButton(stringResource(R.string.stop_generating), { vm.stop() },
-                    variant = io.github.jackwener.dsh.core.designsystem.BtnVariant.Outline, icon = R.drawable.dsw_stop_fill)
-            } else Spacer(Modifier.navigationBarsPadding())
+            TrajectoryPane(vm, trajectory, layout, live.running)
         }
     }
     }
 }
 
+/** 轨迹 over the conversation, or in its own pane on the right: one place in the tree, so what is open in it survives folding. */
+@Composable
+private fun BoxScope.TrajectoryPane(vm: HomeViewModel, visible: Boolean, layout: HomeLayout, running: Boolean) {
+    val c = Dsh.colors
+    AnimatedVisibility(visible, Modifier.align(Alignment.CenterEnd).fillMaxHeight().then(if (layout.beside) Modifier.width(layout.side) else Modifier.fillMaxWidth()),
+        enter = fadeIn(), exit = fadeOut()) {
+        Row {
+            if (layout.beside) Box(Modifier.width(Hairline).fillMaxHeight().background(c.borderL2))
+            Column(Modifier.weight(1f)) {
+                Box(Modifier.weight(1f)) { TrajectoryView(vm, inlineDetail = layout.beside) }
+                // Without the composer next to it: keep the run stoppable from here.
+                if (running && !layout.beside) Box(Modifier.fillMaxWidth().navigationBarsPadding().padding(8.dp), contentAlignment = Alignment.Center) {
+                    io.github.jackwener.dsh.core.designsystem.DButton(stringResource(R.string.stop_generating), { vm.stop() },
+                        variant = io.github.jackwener.dsh.core.designsystem.BtnVariant.Outline, icon = R.drawable.dsw_stop_fill)
+                } else Spacer(Modifier.navigationBarsPadding())
+            }
+        }
+    }
+}
+
 /** dsh EmptyHero: centered whale + 探索未至之境 + 预览版 pill, composer below. No suggestion chips. */
 @Composable
-private fun EmptyHero(vm: HomeViewModel, composer: ComposerState, settings: Settings, live: SessionLive, conv: Conversation, onAutomation: () -> Unit, onSettings: (String?) -> Unit) {
+private fun EmptyHero(vm: HomeViewModel, composer: ComposerState, settings: Settings, live: SessionLive, conv: Conversation, onAutomation: () -> Unit, onSettings: (String?) -> Unit,
+                      /** Half-folded like a laptop (#122): below the hinge instead of centred on it. */
+                      lowerHalf: Boolean = false) {
     val c = Dsh.colors
-    Column(Modifier.fillMaxSize().imePadding().navigationBarsPadding().padding(horizontal = 8.dp).padding(bottom = 32.dp),
-        verticalArrangement = Arrangement.Center, horizontalAlignment = Alignment.CenterHorizontally) {
+    Column(Modifier.fillMaxSize().imePadding().navigationBarsPadding().padding(horizontal = 8.dp).padding(bottom = 32.dp).readable(),
+        verticalArrangement = if (lowerHalf) Arrangement.Bottom else Arrangement.Center, horizontalAlignment = Alignment.CenterHorizontally) {
         Row(Modifier.padding(horizontal = 24.dp), verticalAlignment = Alignment.CenterVertically) {
             Whale(width = 34.dp)
             Spacer(Modifier.width(10.dp))
@@ -242,8 +323,8 @@ private fun EmptyHero(vm: HomeViewModel, composer: ComposerState, settings: Sett
 
 /** Bottom dock: [todo dock | queue dock] above the composer slot (approval ▸ permission ▸ question ▸ composer). */
 @Composable
-private fun BottomDock(vm: HomeViewModel, composer: ComposerState, settings: Settings, live: SessionLive, conv: Conversation, onAutomation: () -> Unit, onSettings: (String?) -> Unit) {
-    Column(Modifier.fillMaxWidth().imePadding().navigationBarsPadding().padding(bottom = 4.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+private fun BottomDock(vm: HomeViewModel, composer: ComposerState, settings: Settings, live: SessionLive, conv: Conversation, onAutomation: () -> Unit, onSettings: (String?) -> Unit, minHeight: androidx.compose.ui.unit.Dp) {
+    Column(Modifier.heightIn(min = minHeight).readable().imePadding().navigationBarsPadding().padding(bottom = 4.dp), verticalArrangement = Arrangement.spacedBy(6.dp, Alignment.Bottom)) {
         if (live.running) TodoDock(conv.todos, writtenThisTurn = conv.turns.lastOrNull()?.let { it.status == io.github.jackwener.dsh.core.session.TurnStatus.Running && it.todos != null } == true)
         QueueDock(live.queue, onEdit = { q -> vm.removeQueued(q.id); composer.text = q.text }, onDelete = { vm.removeQueued(it.id) }, onSendNow = { vm.sendQueuedNow(it.id) },
             promoteOnly = live.running && live.hostId != null)

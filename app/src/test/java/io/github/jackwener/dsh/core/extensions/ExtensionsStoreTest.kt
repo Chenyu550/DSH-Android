@@ -3,6 +3,7 @@ package io.github.jackwener.dsh.core.extensions
 import io.github.jackwener.dsh.core.extensions.FakeExtEngine.Companion.list
 import io.github.jackwener.dsh.core.extensions.FakeExtEngine.Companion.plugin
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
@@ -78,7 +79,8 @@ class ExtensionsStoreTest {
         afterRestart = list(plugin("a", extra = ""","tools":["web_search_bing"],"skills":["guide"]"""))
         val s = store()
         s.refresh()
-        val event = async { s.events.first() }
+        // Subscribed before the change: the restart runs on another thread and its event is not replayed.
+        val event = async(start = CoroutineStart.UNDISPATCHED) { s.events.first() }
         val view = s.change("a") { setEnabled("a", true) }
         assertTrue(view.restartRequired)
         val activated = (event.await() as ExtEvent.Activated).results.single()

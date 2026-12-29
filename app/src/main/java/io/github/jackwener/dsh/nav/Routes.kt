@@ -96,6 +96,18 @@ fun NavController.openSettings(section: String?): Boolean {
     return true
 }
 
+/**
+ * A pick in the section list beside the settings pages (#122): the section replaces what is open, over the same
+ * 设置 entry (and its ViewModels), so Back and a folded window still find home → 设置 → section. The first section
+ * is what 设置 itself shows there.
+ */
+fun NavController.showSection(section: SettingsSection) {
+    val top = currentBackStackEntry
+    if (top?.destination?.hasRoute(SectionRoute::class) == true && top.toRoute<SectionRoute>() == SectionRoute(section)) return
+    popBackStack(SettingsRoute, inclusive = false)
+    if (section != SettingsSection.entries.first()) navigate(SectionRoute(section))
+}
+
 /** Back to the conversation (a rule's run, 新建 from automation, a session link); a no-op without home. */
 fun NavController.toHome() { popBackStack(HomeRoute, inclusive = false) }
 

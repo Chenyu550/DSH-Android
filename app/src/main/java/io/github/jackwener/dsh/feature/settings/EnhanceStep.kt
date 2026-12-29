@@ -21,6 +21,7 @@ import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import io.github.jackwener.dsh.R
+import io.github.jackwener.dsh.core.designsystem.readable
 import io.github.jackwener.dsh.core.designsystem.BtnSize
 import io.github.jackwener.dsh.core.designsystem.BtnVariant
 import io.github.jackwener.dsh.core.designsystem.DButton
@@ -35,7 +36,7 @@ import io.github.jackwener.dsh.core.designsystem.DshType
 fun EnhanceStep(onDone: () -> Unit) {
     val c = Dsh.colors
     val (_, s) = rememberShellState()
-    Column(Modifier.fillMaxSize().background(c.bgBase).statusBarsPadding().navigationBarsPadding().imePadding().verticalScroll(rememberScrollState()).padding(24.dp),
+    Column(Modifier.fillMaxSize().background(c.bgBase).statusBarsPadding().navigationBarsPadding().imePadding().verticalScroll(rememberScrollState()).readable(OnboardingWidth).padding(24.dp),
         verticalArrangement = Arrangement.Center, horizontalAlignment = Alignment.CenterHorizontally) {
         Spacer(Modifier.height(48.dp))
         Text(stringResource(R.string.shz_onb_title), style = DshType.xl24, color = c.labelPrimary)

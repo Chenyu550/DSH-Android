@@ -48,6 +48,7 @@ import androidx.hilt.lifecycle.viewmodel.compose.hiltViewModel
 import dagger.hilt.android.lifecycle.HiltViewModel
 import dagger.hilt.android.qualifiers.ApplicationContext
 import io.github.jackwener.dsh.R
+import io.github.jackwener.dsh.core.designsystem.readable
 import io.github.jackwener.dsh.core.designsystem.BtnSize
 import io.github.jackwener.dsh.core.designsystem.BtnVariant
 import io.github.jackwener.dsh.core.designsystem.ChatImage
@@ -303,7 +304,7 @@ fun PanelScreen(onBack: () -> Unit, onOpenPage: (String) -> Unit, vm: PanelViewM
             DTopBar(page?.displayTitle ?: vm.pageId.substringAfterLast('.'), onBack) {
                 if (ui.loading && ui.root != null) Box(Modifier.padding(end = 12.dp)) { Spinner(14.dp) }
             }
-            Column(Modifier.fillMaxSize().imePadding().verticalScroll(rememberScrollState()).navigationBarsPadding().padding(horizontal = 16.dp).padding(bottom = 24.dp)) {
+            Column(Modifier.fillMaxSize().imePadding().verticalScroll(rememberScrollState()).readable().navigationBarsPadding().padding(horizontal = 16.dp).padding(bottom = 24.dp)) {
                 if (!ready && ui.root != null) Notice(stringResource(if (engine is EngineState.Failed) R.string.panel_engine_failed else R.string.panel_engine_restarting))
                 val root = ui.root
                 when {

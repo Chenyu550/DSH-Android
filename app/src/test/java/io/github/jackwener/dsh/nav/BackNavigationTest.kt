@@ -114,6 +114,20 @@ class BackNavigationTest {
         assertEquals(settings + section(SettingsSection.Model), pages())
     }
 
+    /** The section list beside the pages on a wide window (#122): folding afterwards finds the usual stack. */
+    @Test fun picksInTheSectionListReplaceTheOpenPage() {
+        nav.openSettings("Model"); nav.navigate(ProviderRoute("p1"))
+        val graph = nav.getBackStackEntry<SettingsGraph>().id
+        nav.showSection(SettingsSection.Phone)
+        assertEquals(settings + section(SettingsSection.Phone), pages())
+        val shown = nav.currentBackStackEntry!!.id
+        nav.showSection(SettingsSection.Phone)
+        assertEquals("the open section stays as it is", shown, nav.currentBackStackEntry!!.id)
+        nav.showSection(SettingsSection.entries.first())
+        assertEquals("设置 itself shows the first section there", settings, pages())
+        assertEquals("the settings ViewModels live on", graph, nav.getBackStackEntry<SettingsGraph>().id)
+    }
+
     @Test fun settingsLinksBuildTheParentStack() {
         for (s in SettingsSection.entries) {
             nav.toHome()

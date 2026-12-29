@@ -76,6 +76,8 @@ class SettingsViewModel @Inject constructor(
     val usage: StateFlow<List<UsageEntity>> = usage.observe().stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
     val usageTotal: StateFlow<UsageEntity?> = usage.observeTotal().stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), null)
     val engineState: StateFlow<EngineState> = engine.state
+    /** The section list beside the pages (#122): each page draws its own, all at one position. */
+    val indexScroll = androidx.compose.foundation.ScrollState(0)
     val doctor = MutableStateFlow<List<DoctorCheck>>(emptyList())
     val keyStatus = MutableStateFlow<String?>(null)
 

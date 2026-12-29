@@ -40,6 +40,7 @@ import dagger.hilt.android.lifecycle.HiltViewModel
 import dagger.hilt.android.qualifiers.ApplicationContext
 import io.github.jackwener.dsh.R
 import io.github.jackwener.dsh.core.capability.AppNotes
+import io.github.jackwener.dsh.core.designsystem.readable
 import io.github.jackwener.dsh.core.designsystem.BtnSize
 import io.github.jackwener.dsh.core.designsystem.BtnVariant
 import io.github.jackwener.dsh.core.designsystem.DButton
@@ -116,7 +117,7 @@ fun AppNotesScreen(open: String?, onBack: () -> Unit, onOpen: (String) -> Unit =
             if (count > 0) DButton(stringResource(if (group != null) R.string.app_notes_clear else R.string.app_notes_clear_all),
                 { confirm = group?.pkg ?: "" }, variant = BtnVariant.Ghost, size = BtnSize.Sm)
         }
-        LazyColumn(Modifier.fillMaxSize().padding(horizontal = 16.dp).navigationBarsPadding()) {
+        LazyColumn(Modifier.readable().fillMaxSize().padding(horizontal = 16.dp).navigationBarsPadding()) {
             item { Text(stringResource(R.string.app_notes_desc), Modifier.padding(start = 4.dp, top = 4.dp, bottom = 12.dp), style = DshType.xs13, color = c.labelTertiary) }
             if (group == null) item {
                 SettingsCard(Modifier.padding(bottom = 12.dp)) {

@@ -14,6 +14,8 @@ class BackHandlerAllowlistTest {
     private val allowed = mapOf(
         // The navigation drawer while open; the 对话 / 轨迹 toggle of the same session.
         "feature/conversation/HomeScreen.kt" to 2,
+        // A record open in the trajectory's own pane beside the conversation (a sheet on a phone, #122).
+        "feature/trajectory/TrajectoryView.kt" to 1,
         // In-WebView page history on the Platform screen (the screen itself is a destination).
         "feature/account/PlatformWebScreen.kt" to 1,
     )

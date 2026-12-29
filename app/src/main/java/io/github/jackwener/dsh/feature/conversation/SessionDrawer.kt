@@ -75,7 +75,8 @@ fun SessionDrawer(
     onPanel: (String) -> Unit = {},
     /** Opens Settings, optionally at a section (SettingsSection name). */
     onSettings: (String?) -> Unit,
-    onClose: () -> Unit,
+    /** null: the list cannot be put away (half-folded, #122). */
+    onClose: (() -> Unit)?,
     onRename: (String, String) -> Unit,
     onPin: (String, Boolean) -> Unit,
     /** 免打扰 on / off (#43). */
@@ -99,7 +100,7 @@ fun SessionDrawer(
     Column(Modifier.fillMaxHeight().background(c.sidebar).statusBarsPadding().navigationBarsPadding().padding(horizontal = 12.dp, vertical = 6.dp)) {
         Row(Modifier.fillMaxWidth().height(56.dp).padding(start = 4.dp), verticalAlignment = Alignment.CenterVertically) {
             Wordmark(Modifier.weight(1f).pressable({ onNew() }, Radius.sm))
-            IconBtn(R.drawable.dsw_panel_left_outline, onClose, contentDescription = stringResource(R.string.collapse_sidebar))
+            if (onClose != null) IconBtn(R.drawable.dsw_panel_left_outline, onClose, contentDescription = stringResource(R.string.collapse_sidebar))
         }
         Row(Modifier.padding(horizontal = 2.dp).padding(bottom = 12.dp).fillMaxWidth().height(40.dp).clip(Radius.md).background(c.hoverSolid).pressable(onNew, Radius.md),
             verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.Center) {

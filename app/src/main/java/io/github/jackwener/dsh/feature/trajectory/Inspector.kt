@@ -3,6 +3,8 @@ package io.github.jackwener.dsh.feature.trajectory
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ColumnScope
+import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -58,36 +60,48 @@ private enum class Tab(val label: Int) { Input(R.string.tab_input), Output(R.str
 @Composable
 fun Inspector(r: TrajRecord, sessionId: String, remote: Boolean = false, onDismiss: () -> Unit) {
     val c = Dsh.colors
-    val context = LocalContext.current
-    val shots = remember(r.id) { r.callId?.let { ShotStore.files(context, sessionId, it) } ?: emptyList() }
-    val tabs = remember(shots) { Tab.entries.filter { it != Tab.Images || shots.isNotEmpty() } }
-    var tab by remember(r.id) { mutableIntStateOf(if (r.kind == RecordKind.Tool || r.kind == RecordKind.Subtool) 0 else 1) }
     val sheet = rememberModalBottomSheetState(skipPartiallyExpanded = true)
     ModalBottomSheet(onDismiss, sheetState = sheet, containerColor = c.bgLayer2, shape = Radius.panel.copy(bottomStart = androidx.compose.foundation.shape.CornerSize(0.dp), bottomEnd = androidx.compose.foundation.shape.CornerSize(0.dp)),
         scrimColor = c.scrim, tonalElevation = 0.dp) {
         Column(Modifier.fillMaxWidth().heightIn(max = (LocalConfiguration.current.screenHeightDp * 0.85f).dp).navigationBarsPadding().padding(horizontal = 16.dp)) {
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                Tag(stringResource(kindLabel(r.kind)), if (r.status == RecordStatus.Failed) Tone.Error else Tone.Neutral)
-                Spacer(Modifier.width(8.dp))
-                Text(when (r.kind) {
-                    RecordKind.Tool, RecordKind.Subtool -> stringResource(ToolPresentation.info(r.toolName ?: "").title) + " · " + (r.toolName ?: "")
-                    else -> r.title.lineSequence().firstOrNull() ?: ""
-                }, Modifier.weight(1f), style = DshType.s14m, color = c.labelPrimary, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                IconBtn(R.drawable.dsw_copy_outline, { copyText(context, prettyJson((r.resultRaw ?: r.raw).toString())) }, contentDescription = stringResource(R.string.copy_json))
-            }
-            Spacer(Modifier.padding(4.dp))
-            Segmented(tabs.map { stringResource(it.label) }, tab.coerceAtMost(tabs.lastIndex), { tab = it })
-            Spacer(Modifier.padding(6.dp))
-            Column(Modifier.weight(1f, fill = false).verticalScroll(rememberScrollState()).padding(bottom = 16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                when (tabs[tab.coerceAtMost(tabs.lastIndex)]) {
-                    Tab.Input -> InputTab(r)
-                    Tab.Output -> androidx.compose.runtime.CompositionLocalProvider(io.github.jackwener.dsh.feature.conversation.cards.LocalCardHost provides
-                        remember(sessionId, remote) { io.github.jackwener.dsh.feature.conversation.cards.CardHost(sessionId, remote, null, null, { false },
-                            { io.github.jackwener.dsh.core.capability.UndoLedger.Outcome.Gone }) }) { OutputTab(r) }
-                    Tab.Timing -> TimingTab(r)
-                    Tab.Images -> shots.forEach { Screenshot(it, maxHeight = 480.dp) }
-                }
-            }
+            InspectorContent(r, sessionId, remote, onBack = null)
+        }
+    }
+}
+
+/** The same record filling the trajectory's own pane beside the conversation (#122); [onClose] returns to the records. */
+@Composable
+fun InspectorPane(r: TrajRecord, sessionId: String, remote: Boolean, onClose: () -> Unit) =
+    Column(Modifier.fillMaxSize().padding(horizontal = 12.dp, vertical = 4.dp)) { InspectorContent(r, sessionId, remote, onBack = onClose) }
+
+@Composable
+private fun ColumnScope.InspectorContent(r: TrajRecord, sessionId: String, remote: Boolean, onBack: (() -> Unit)?) {
+    val c = Dsh.colors
+    val context = LocalContext.current
+    val shots = remember(r.id) { r.callId?.let { ShotStore.files(context, sessionId, it) } ?: emptyList() }
+    val tabs = remember(shots) { Tab.entries.filter { it != Tab.Images || shots.isNotEmpty() } }
+    var tab by remember(r.id) { mutableIntStateOf(if (r.kind == RecordKind.Tool || r.kind == RecordKind.Subtool) 0 else 1) }
+    Row(verticalAlignment = Alignment.CenterVertically) {
+        if (onBack != null) IconBtn(R.drawable.dsw_chevron_left_outline, onBack, contentDescription = stringResource(R.string.back))
+        Tag(stringResource(kindLabel(r.kind)), if (r.status == RecordStatus.Failed) Tone.Error else Tone.Neutral)
+        Spacer(Modifier.width(8.dp))
+        Text(when (r.kind) {
+            RecordKind.Tool, RecordKind.Subtool -> stringResource(ToolPresentation.info(r.toolName ?: "").title) + " · " + (r.toolName ?: "")
+            else -> r.title.lineSequence().firstOrNull() ?: ""
+        }, Modifier.weight(1f), style = DshType.s14m, color = c.labelPrimary, maxLines = 1, overflow = TextOverflow.Ellipsis)
+        IconBtn(R.drawable.dsw_copy_outline, { copyText(context, prettyJson((r.resultRaw ?: r.raw).toString())) }, contentDescription = stringResource(R.string.copy_json))
+    }
+    Spacer(Modifier.padding(4.dp))
+    Segmented(tabs.map { stringResource(it.label) }, tab.coerceAtMost(tabs.lastIndex), { tab = it })
+    Spacer(Modifier.padding(6.dp))
+    Column(Modifier.weight(1f, fill = false).verticalScroll(rememberScrollState()).padding(bottom = 16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+        when (tabs[tab.coerceAtMost(tabs.lastIndex)]) {
+            Tab.Input -> InputTab(r)
+            Tab.Output -> androidx.compose.runtime.CompositionLocalProvider(io.github.jackwener.dsh.feature.conversation.cards.LocalCardHost provides
+                remember(sessionId, remote) { io.github.jackwener.dsh.feature.conversation.cards.CardHost(sessionId, remote, null, null, { false },
+                    { io.github.jackwener.dsh.core.capability.UndoLedger.Outcome.Gone }) }) { OutputTab(r) }
+            Tab.Timing -> TimingTab(r)
+            Tab.Images -> shots.forEach { Screenshot(it, maxHeight = 480.dp) }
         }
     }
 }

@@ -25,6 +25,7 @@ import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.material3.Text
 import androidx.compose.runtime.getValue
@@ -49,6 +50,8 @@ import io.github.jackwener.dsh.core.designsystem.Dsh
 import io.github.jackwener.dsh.core.designsystem.DshTheme
 import io.github.jackwener.dsh.core.designsystem.DshType
 import io.github.jackwener.dsh.core.designsystem.IconBtn
+import io.github.jackwener.dsh.core.designsystem.LocalFold
+import io.github.jackwener.dsh.core.designsystem.ProvideFold
 import io.github.jackwener.dsh.core.designsystem.Radius
 import io.github.jackwener.dsh.core.designsystem.Whale
 import io.github.jackwener.dsh.core.designsystem.elevated
@@ -90,6 +93,12 @@ class QuickActivity : ComponentActivity() {
     /** Android 10–12: the in-app language (AppLanguage); 13+ does it itself. */
     override fun attachBaseContext(newBase: android.content.Context) = super.attachBaseContext(io.github.jackwener.dsh.core.platform.AppLanguage.wrap(newBase))
 
+    /** Folding, resizing and rotating keep this activity (manifest configChanges, #122). Android 10–12 with a language chosen in the app: its wrapped context has a fixed screen size, so it is recreated as before. */
+    override fun onConfigurationChanged(newConfig: android.content.res.Configuration) {
+        super.onConfigurationChanged(newConfig)
+        if (io.github.jackwener.dsh.core.platform.AppLanguage.wraps(this)) recreate()
+    }
+
     override fun onCreate(savedInstanceState: Bundle?) {
         val fresh = savedInstanceState == null
         // RUN_TASK comes from another app: never attach what is on screen to its task.
@@ -105,7 +114,7 @@ class QuickActivity : ComponentActivity() {
             val loaded by settingsRepo.settings.collectAsStateWithLifecycle(null)
             // Wait for the stored theme: no one-frame flash of the default theme.
             val settings = loaded ?: return@setContent
-            DshTheme(settings.theme) {
+            DshTheme(settings.theme) { ProvideFold(this@QuickActivity) {
                 val c = Dsh.colors
                 val live by vm.live.collectAsStateWithLifecycle()
                 val conv by vm.conversation.collectAsStateWithLifecycle()
@@ -114,9 +123,10 @@ class QuickActivity : ComponentActivity() {
                 // A tap on the dim area dismisses, unless that would drop a draft or hide a run in progress.
                 val dismissable = composer.isEmpty && !live.running
                 Box(Modifier.fillMaxSize().clickable(remember { MutableInteractionSource() }, null) { if (dismissable) finish() }
-                    .statusBarsPadding(), contentAlignment = Alignment.BottomCenter) {
+                    // Half-folded like a book: in the right half, off the hinge (#122).
+                    .statusBarsPadding().padding(start = LocalFold.current?.takeIf { it.vertical }?.end ?: 0.dp), contentAlignment = Alignment.BottomCenter) {
                     Column(
-                        Modifier.fillMaxWidth().imePadding().navigationBarsPadding().padding(8.dp)
+                        Modifier.widthIn(max = 600.dp).fillMaxWidth().imePadding().navigationBarsPadding().padding(8.dp)
                             .elevated(Radius.panel, c.borderL2, 12.dp).clip(Radius.panel).background(c.bgBase)
                             .clickable(remember { MutableInteractionSource() }, null) {}.padding(bottom = 8.dp),
                     ) {
@@ -158,7 +168,7 @@ class QuickActivity : ComponentActivity() {
                         }
                     }
                 }
-            }
+            } }
         }
     }
 

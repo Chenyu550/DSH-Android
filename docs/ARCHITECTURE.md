@@ -154,6 +154,12 @@ App 还能驱动电脑或服务器上安装的 dsh（≥ 0.2.2）：用 SSH（Ap
 
 - `MainActivity` 用 Navigation Compose，没有底部导航。没有凭据时先进入引导页（API key 或账号登录），然后是可选的 Shizuku 增强步骤，最后到首页。
 - 首页 `HomeScreen`：单会话页，左侧是模态抽屉 `SessionDrawer`（新会话、自动化、会话列表、账号）。顶部在“对话 / 轨迹”两个视图之间切换。对话视图（`Stream`、`ToolRows`）把工具调用折叠成步骤行；轨迹视图（`feature/trajectory/`）移植自 dsh ui-trajectory：时间轴总览，加按轮次分组的记录，点开是检查器。
+- 折叠屏与大屏（#122）：布局只看窗口尺寸和铰链，不看机型，分屏、小窗、平板、横屏同一套规则。
+  - `HomeLayout.of` 决定首页分栏：< 600 dp 单栏加模态抽屉；≥ 600 dp 会话列表常驻，可收起（`Settings.sidebarOpen` 记住）；≥ 840 dp 轨迹在对话右侧打开，记录详情占用轨迹这一栏而不弹抽屉，放不下三栏时会话列表让位。
+  - 设置页 ≥ 840 dp 为“分区列表 + 页面”（`settingsPanes`、`showSection`），返回栈与手机一致，折回去仍是 首页 → 设置 → 分区。
+  - 半折叠（`LocalFold`，androidx.window 的 `isSeparating`）：左右折时两栏以铰链为界；上下折时消息止于铰链上方，输入框在下半屏；弹窗只占一侧（`besideFold`）。
+  - 内容列最宽 760 dp 并居中（`Modifier.readable`）；用户气泡按所在面板的 82% 计算，不按屏幕。
+  - `MainActivity` 与 `QuickActivity` 自行处理尺寸、方向、密度变化（manifest `configChanges`），折叠不重建界面，键盘、弹窗、登录网页都保留。例外：Android 10–12 且在 App 内选了语言时仍重建，因为包装后的 context 屏幕尺寸是固定的。对话、轨迹、列表在各布局里保持同一个组合位置（或 movable content），新增分栏时不要拆成两份。
 - 输入框位置一次只显示一样东西，优先级是：授权卡片 → 审批卡片 → 问题卡片 → 输入框。运行中发送的消息默认进入队列（可在设置里改）。附件支持最多 4 张图片，文档会复制到 `home/attachments`（从“DSH”里选的文件直接引用原文件，不复制）。
 - 输入框工具栏：`+`、权限标签、会话模式标签、上下文环、模型标签、发送。
 - 对话里的图片（#102，`ChatImages.kt` / `core/designsystem/ChatImage.kt`）：回复里的 markdown 图片（https、`data:`、本机路径，相对路径按会话工作目录）从文本中取出、显示成图片；`image` 内容块（用户附件、工具结果如 read_image 或插件发的表情、模型消息）按 dsh 附件存储的固定位置 `$DSH_HOME/attachments/v1/objects/<sha256 前两位>/<sha256>` 直接读取。点开是查看器（缩放、分享、保存到 `Pictures/DSH-Android`）；网络图片走 Coil（应用自己的 HttpURLConnection 客户端，磁盘缓存），GIF/WebP 会动。远程（SSH）会话的附件和本机路径在那台电脑上，显示为说明行。
