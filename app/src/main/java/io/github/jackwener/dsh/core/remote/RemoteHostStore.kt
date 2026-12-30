@@ -1,21 +1,28 @@
 package io.github.jackwener.dsh.core.remote
 
 import android.content.Context
+import android.util.Log
+import androidx.datastore.core.DataStore
+import androidx.datastore.core.handlers.ReplaceFileCorruptionHandler
+import androidx.datastore.preferences.core.PreferenceDataStoreFactory
+import androidx.datastore.preferences.core.Preferences
 import androidx.datastore.preferences.core.edit
+import androidx.datastore.preferences.core.emptyPreferences
 import androidx.datastore.preferences.core.stringPreferencesKey
 import androidx.datastore.preferences.preferencesDataStore
 import dagger.hilt.android.qualifiers.ApplicationContext
 import io.github.jackwener.dsh.core.data.SecretStore
+import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.map
 import kotlinx.serialization.builtins.ListSerializer
 import kotlinx.serialization.json.Json
+import java.io.File
 import java.util.UUID
 import javax.inject.Inject
 import javax.inject.Singleton
 
-private val Context.remoteStore by preferencesDataStore("remote_hosts")
 private val json = Json { ignoreUnknownKeys = true; encodeDefaults = true }
 private val hostList = ListSerializer(RemoteHost.serializer())
 
@@ -28,15 +35,49 @@ data class RemoteSecrets(val password: String? = null, val privateKey: String? =
  * SecretStore (Keystore-encrypted), never in settings, logs or diagnostics.
  */
 @Singleton
-class RemoteHostStore @Inject constructor(@ApplicationContext private val context: Context, private val secrets: SecretStore) {
+class RemoteHostStore internal constructor(
+    private val store: DataStore<Preferences>,
+    private val secrets: SecretStore,
+) {
+    @Inject constructor(
+        @ApplicationContext context: Context,
+        secrets: SecretStore,
+    ) : this(context.remoteStore, secrets)
+
+    internal companion object {
+        private const val TAG = "RemoteHostStore"
+
+        /**
+         * Only invoked by DataStore on [androidx.datastore.core.CorruptionException] (never on a
+         * fresh install or ordinary I/O error). Resets host metadata and active workspace to this
+         * phone without touching [SecretStore] credentials or Room conversations.
+         */
+        internal fun corruptionHandler() = ReplaceFileCorruptionHandler { ex ->
+            runCatching { Log.w(TAG, "corrupt remote_hosts store; resetting to empty", ex) }
+            emptyPreferences()
+        }
+
+        internal fun createStore(scope: CoroutineScope, produceFile: () -> File): DataStore<Preferences> =
+            PreferenceDataStoreFactory.create(
+                corruptionHandler = corruptionHandler(),
+                scope = scope,
+                produceFile = produceFile,
+            )
+
+        private val Context.remoteStore by preferencesDataStore(
+            name = "remote_hosts",
+            corruptionHandler = corruptionHandler(),
+        )
+    }
+
     private object K {
         val hosts = stringPreferencesKey("hosts_json")
         val workspace = stringPreferencesKey("workspace")
     }
 
-    val hosts: Flow<List<RemoteHost>> = context.remoteStore.data.map { decode(it[K.hosts]) }
+    val hosts: Flow<List<RemoteHost>> = store.data.map { decode(it[K.hosts]) }
     /** The active workspace's host id (null = this phone); a deleted host reads as the phone. */
-    val workspace: Flow<String?> = context.remoteStore.data.map { p -> p[K.workspace]?.takeIf { id -> decode(p[K.hosts]).any { it.id == id } } }
+    val workspace: Flow<String?> = store.data.map { p -> p[K.workspace]?.takeIf { id -> decode(p[K.hosts]).any { it.id == id } } }
 
     suspend fun all(): List<RemoteHost> = hosts.first()
     suspend fun get(id: String): RemoteHost? = all().firstOrNull { it.id == id }
@@ -53,26 +94,26 @@ class RemoteHostStore @Inject constructor(@ApplicationContext private val contex
         put(RemoteHost.Secret.Key, s.privateKey)
         put(RemoteHost.Secret.Passphrase, s.passphrase)
         put(RemoteHost.Secret.Env, s.env)
-        context.remoteStore.edit {
+        store.edit {
             val cur = decode(it[K.hosts])
             it[K.hosts] = json.encodeToString(hostList, if (cur.any { c -> c.id == host.id }) cur.map { c -> if (c.id == host.id) host else c } else cur + host)
         }
     }
 
     /** The user confirmed the host key the server presented (first connection, or a change they accepted). */
-    suspend fun trustHostKey(id: String, keyLine: String, fingerprint: String) = context.remoteStore.edit {
+    suspend fun trustHostKey(id: String, keyLine: String, fingerprint: String) = store.edit {
         it[K.hosts] = json.encodeToString(hostList, decode(it[K.hosts]).map { c -> if (c.id == id) c.copy(hostKey = keyLine, hostKeyFingerprint = fingerprint) else c })
     }
 
     suspend fun delete(id: String) {
         RemoteHost.Secret.entries.forEach { secrets.clear("remote-$id-${it.slot}") }
-        context.remoteStore.edit {
+        store.edit {
             it[K.hosts] = json.encodeToString(hostList, decode(it[K.hosts]).filter { c -> c.id != id })
             if (it[K.workspace] == id) it.remove(K.workspace)
         }
     }
 
-    suspend fun setWorkspace(id: String?) = context.remoteStore.edit { if (id == null) it.remove(K.workspace) else it[K.workspace] = id }
+    suspend fun setWorkspace(id: String?) = store.edit { if (id == null) it.remove(K.workspace) else it[K.workspace] = id }
 
     fun hasSecret(host: RemoteHost, kind: RemoteHost.Secret): Boolean = secrets.exists(host.secretName(kind))
 

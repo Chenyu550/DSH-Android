@@ -38,6 +38,10 @@
 - 发版前复查在 4 个跨边界入口检出同类隐患：`SystemTools.kt` `setting_get`/`setting_put` 未校验 namespace/key 且未引用 value（`uid 2000` 命令注入）、`SignInRouting.kt` 未拦截 `file:`/`content:`/`android-app:` 及非法 `package`、`WorkspaceProvider.kt` 递归删除/复制跟随目录内符号链接、`plugin-extensions/index.js` `agentsSkillDir` 未做 `path.resolve` 越界校验。
 - Seen 1× (2026-12-14).
 
+**所有 `preferencesDataStore` 必配置 `ReplaceFileCorruptionHandler`，且恢复默认值必须按最小权限原则收紧（不得静默放宽开放型默认值或吞掉普通 `IOException`），并覆盖通配规则等兄弟读取路径。**
+- `v0.3.11` 出现真机 `settings.preferences_pb` 损坏（`InvalidWireTypeException`）导致启动必闪退，根因是 `SettingsRepository` 与兄弟存储 `RemoteHostStore` 均未配置 `corruptionHandler`；若仅恢复为空白偏好，会静默恢复 `PermissionPreset.Full`、全部工具组及清空 `notificationBlocked` 导致 `TriggerHub` 通配通知规则暴露已屏蔽应用内容，遂在 `SettingsRepository.kt`、`RemoteHostStore.kt`、`TriggerHub.kt` 同次收敛并由 `SettingsCorruptionTest` 源码守卫锁定。
+- Seen 1× (2026-12-31).
+
 ## 打包、发布与多会话集成
 
 **构建正式发布 APK 与 `update/latest.json` 时，`-Pdsh.engineOut` 必指向纯净输出目录，严禁夹带 `engine-build` 等构建中间产物，且必经 `make-update-manifest.py --expect-signer` 校验。**
