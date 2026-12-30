@@ -531,10 +531,10 @@ private fun ProviderEditor(vm: SettingsViewModel, existing: ProviderConfig?, pre
                 headerRows.forEachIndexed { i, r ->
                     val savedSecret = existing?.headers?.any { it.secret && it.name.equals(r.name.trim(), true) } == true
                     Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                        DInput(r.name, { headerRows[i] = r.copy(name = it.trim()) }, Modifier.weight(1f), placeholder = stringResource(R.string.prov_header_name))
-                        DInput(r.value, { headerRows[i] = r.copy(value = it) }, Modifier.weight(1.4f),
+                        DInput(r.name, { if (i in headerRows.indices) headerRows[i] = headerRows[i].copy(name = it.trim()) }, Modifier.weight(1f), placeholder = stringResource(R.string.prov_header_name))
+                        DInput(r.value, { if (i in headerRows.indices) headerRows[i] = headerRows[i].copy(value = it) }, Modifier.weight(1.4f),
                             placeholder = stringResource(if (savedSecret) R.string.prov_header_saved else R.string.prov_header_value), secret = savedSecret)
-                        IconBtn(R.drawable.dsw_close_outline, { headerRows.removeAt(i) }, size = 32.dp, iconSize = 14.dp, tint = c.labelTertiary,
+                        IconBtn(R.drawable.dsw_close_outline, { if (i in headerRows.indices) headerRows.removeAt(i) }, size = 32.dp, iconSize = 14.dp, tint = c.labelTertiary,
                             contentDescription = stringResource(R.string.prov_header_remove))
                     }
                 }

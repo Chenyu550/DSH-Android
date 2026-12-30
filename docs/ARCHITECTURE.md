@@ -80,7 +80,7 @@ App 还能驱动电脑或服务器上安装的 dsh（≥ 0.2.2）：用 SSH（Ap
 
 ## 能力层（core/capability/）
 
-`CapabilityHub` 是设备能力的唯一入口。它按顺序检查：工具组是否开启 → 无人值守会话的白名单 → 锁屏 → 执行。工具缺权限时抛 `PermissionMissingException`：有人值守的会话在输入框位置显示授权卡片，用户授权后自动重试；无人值守的会话直接返回 `permission_missing`。截图类结果由 `ShotStore` 按会话保存，供界面显示。
+`CapabilityHub` 是设备能力的唯一入口。它按顺序检查：工具组是否开启 → 无人值守会话的白名单 → 锁屏 → 执行。工具缺权限时抛 `PermissionMissingException`：有人值守的会话在输入框位置显示授权卡片，用户授权后自动重试；无人值守的会话直接返回 `permission_missing`。截图类结果由 `ShotStore` 按会话保存，供界面显示。工具结果可以带一张只给用户看的卡片（`ToolResult.card`，[RESULT-CARDS.md](RESULT-CARDS.md)）：存成 `app/card` 本地事件，从不进入发给引擎的结果；引擎内置工具的卡片由 `CardDerivers` 在投影时推导；Change 卡的撤销由 `UndoLedger` 执行。
 
 | 组 | 工具 |
 |---|---|
@@ -112,7 +112,7 @@ App 还能驱动电脑或服务器上安装的 dsh（≥ 0.2.2）：用 SSH（Ap
 - **下发与执行**：`SessionStore.prompt` 在每次 `session/prompt` 之前（包括 resume 之后）发 `android/session/mode`，载荷是解析后的完整模式，引擎不保存定义。`plugin-mode` 按根会话记住模式，对根会话和它的子智能体：`agent.ctx.tools.restrict({ deny })` 隐藏被排除的工具（只列当前存在的名字，工具集变化时重新计算），全局 `tools.guard` 兜底拒绝；关技能就隐藏 `skill` 工具（dsh 不再发技能目录）；附加提示词作为每个 agent 的 prompt section；被隐藏工具的 `tool:*` 指引段落从组装后的 prompt 里去掉；`plugin-guard` 的手机说明段按 agent 可见的工具生成。选择记在 dsh 会话日志里（插件记录 `plugin:android-mode/selected`，不进模型上下文）。`CapabilityHub` 再按会话模式拒绝被排除组的设备调用，作为 App 侧兜底（`capability/list` 是全局的，所以不按会话裁剪清单）。
 - 自连 ADB（`core/platform/adb/`，#71）：不装 Shizuku 也能拿到 shell 身份（uid 2000）。用手机自带的「无线调试」配对一次，之后 App 直接连本机 adbd，不需要 adb 二进制、电脑或 Termux。协议是自己实现的：`AdbPairing`（TLS 1.3 + SPAKE2，密码是 6 位配对码加 TLS 导出的 64 字节 `adb-label\0`，之后用 HKDF‑SHA256 派生的 AES‑128‑GCM 交换 PeerInfo）、`Spake2`（BigInteger 实现的 edwards25519，和 BoringSSL 的 `SPAKE2_*` 逐字节一致，测试向量取自 BoringSSL 本身）、`AdbConnection`（CNXN → STLS → TLS 1.3，客户端证书就是 App 的 RSA‑2048 adb 密钥 → CNXN，然后 `shell,v2,raw:` 流，带退出码，超时关流返回 124）、`AdbKey`（mincrypt 公钥格式、自签名证书，密钥只存在 `noBackupFilesDir/adb/`）。TLS 导出在 Android 12+ 用公开的 `SSLSockets.exportKeyingMaterial`，Android 11 反射调用平台 Conscrypt（被隐藏 API 限制时提示改用 Shizuku）。没有引入 libadb-android：它只发布在 JitPack，依赖 LGPL 的 spake2-java、约 7 MB 的 BouncyCastle 和 conscrypt-android（或绕过隐藏 API），协议部分（密钥、配对、SPAKE2、连接）约 700 行，零新依赖，APK 不额外增加原生库或大依赖。
   - 只连 `127.0.0.1`；连接端口通过 mDNS（`_adb-tls-connect._tcp`，只认本机网卡地址的服务）发现，失败时可以手动填写；配对端口同样通过 mDNS（`_adb-tls-pairing._tcp`）自动填入。系统的配对弹窗一离开前台就会关闭，所以和 Shizuku 一样在通知里用 RemoteInput 输入配对码（`AdbPairingNotifier` / `AdbPairingReceiver`），分屏时也可以直接在卡片里填。
-  - `LocalAdb` 是状态机（未配对 / 已断开 / 连接中 / 就绪（uid） / 连不上：无线调试未开、配对被删除、其他失败），按需连接、空闲 3 分钟断开，避免系统一直显示“已连接无线调试”；用户点「断开」后不再自动连接。首次连上后用 `pm grant` 给自己 `WRITE_SECURE_SETTINGS`，重启后无线调试被关掉时可以自己把 `adb_wifi_enabled` 打开（Shizuku 的开机启动也是这么做的）。
+  - `LocalAdb` 是状态机（未配对 / 已断开 / 连接中 / 就绪（uid） / 连不上：无线调试未开、配对被删除、其他失败），按需连接、空闲 3 分钟断开，避免系统一直显示“已连接无线调试”；用户点「断开」后不再自动连接。首次连上后用 `pm grant` 给自己 `WRITE_SECURE_SETTINGS`，重启后无线调试被关掉时可以自己把 `adb_wifi_enabled` 打开（Shizuku 的开机启动也是这么做的），空闲断开或用户点「断开」时再把它关掉；用户自己打开的无线调试不动。
   - `DeviceShell` 把两条通道放在同一个入口：Shizuku 就绪就用 Shizuku，否则用自连 ADB。`adb_shell`、`setting_put`、`setting_get`（列表和隐藏键）、Wi‑Fi/蓝牙/移动数据开关、剪贴板、`input`、`ime`、`am start` 都走它；结果里写明走的是哪条（`via Shizuku` / `via ADB`）。需要 Shizuku 用户服务 binder 的能力（后台屏、`ShellFiles` 访问 Android/data）仍然只走 Shizuku。`ShellGate` 等任意一条就绪即可继续；已配对但连不上时，输入框位置的卡片引导打开无线调试，不再让用户装 Shizuku。
 - 工作目录（`core/platform/Workspace`、`WorkspaceProvider`，#76）：整个 App 只有一个工作目录 `files/home`（引擎的 `HOME`，每个会话的起始目录），不按会话分散到各处，也不整体搬到共享存储（那需要“所有文件访问”权限，FUSE 上也没有 Node 依赖的硬链接和文件锁；单个会话可以，见下）。它通过一个 DocumentsProvider 暴露成存储根“DSH”：系统“文件”App 和任何应用的文件/文件夹选择器都能直接浏览、打开、编辑、新建、移动、删除里面的文件，不用复制，也不需要存储权限；只有系统持有 `MANAGE_DOCUMENTS`，别的应用只能拿到用户选给它的文件。文档 ID 是 `home/<相对路径>`，解析符号链接后仍须在 `home` 之内。设置 → 智能体 →“在文件中打开工作目录”用 `ACTION_VIEW` 打开这个根。会话可以选 `home` 下的子文件夹作工作目录（输入框“/”命令“工作目录”，用系统文件夹选择器选；dsh 0.2.2 的 `session/working-directory/set`，记在会话日志里，智能体的 `working_directory` 工具改的是同一个），还没发过消息的会话在第一次发送前设置。
   - 共享存储上的工作目录（#92）：不做 Root 模式（引擎是 `:engine` 进程里经 JNI 运行的 Node，不以 root 运行）。会话也可以选手机存储或 SD 卡上的任意文件夹（系统文件夹选择器返回的 `com.android.externalstorage.documents` 树 URI 换算成真实路径：`primary:` → `/storage/emulated/0`，`home:` → 其中的 `Documents`，`<uuid>:` → `/storage/<uuid>`），直接读写原文件；需要“所有文件访问”（Android 10 是旧版存储权限），没有时弹窗说明并跳到授权页，授权后自动应用。只有这个会话的工作目录搬过去，`HOME`、`DSH_HOME`、`TMPDIR` 都还在应用存储里。共享存储（Android 11+ 是 FUSE，Android 10 是 sdcardfs）没有硬链接（dsh-fs-local 新建文件的 link 发布走补丁 05 的复制回退）、符号链接和可执行位（`noexec`，chmod 不报错也不生效），flock 只用在 `DSH_HOME` 的会话日志，不受影响；所以脚本要经解释器运行（`sh x.sh`），Termux 的工具链（git、python、node）通过 `termux_run` 的 `cwd` 访问同一路径，但 Termux 需要自己的存储权限（`termux-setup-storage`），git 需要 `safe.directory`；`adb_shell`（shell 用户）本来就能访问 `/sdcard`。这些写进了 plugin-guard 的 system prompt。每次 `session/prompt` 前 `SessionStore` 检查会话的工作目录：没有权限或目录不在（SD 卡拔出、被删除）时记一条 `app/error`（`kind: workdir`，带“去授权”/重试），不把消息发给引擎，因为 dsh 发现目录不可用会把会话切回 `HOME` 并写进日志，用户选的目录就丢了。在共享存储上写文件仍按权限模式询问（自动放行只限 `HOME`/`TMPDIR`）。
@@ -154,8 +154,16 @@ App 还能驱动电脑或服务器上安装的 dsh（≥ 0.2.2）：用 SSH（Ap
 
 - `MainActivity` 用 Navigation Compose，没有底部导航。没有凭据时先进入引导页（API key 或账号登录），然后是可选的 Shizuku 增强步骤，最后到首页。
 - 首页 `HomeScreen`：单会话页，左侧是模态抽屉 `SessionDrawer`（新会话、自动化、会话列表、账号）。顶部在“对话 / 轨迹”两个视图之间切换。对话视图（`Stream`、`ToolRows`）把工具调用折叠成步骤行；轨迹视图（`feature/trajectory/`）移植自 dsh ui-trajectory：时间轴总览，加按轮次分组的记录，点开是检查器。
+- 折叠屏与大屏（#122）：布局只看窗口尺寸和铰链，不看机型，分屏、小窗、平板、横屏同一套规则。
+  - `HomeLayout.of` 决定首页分栏：< 600 dp 单栏加模态抽屉；≥ 600 dp 会话列表常驻，可收起（`Settings.sidebarOpen` 记住）；≥ 840 dp 轨迹在对话右侧打开，记录详情占用轨迹这一栏而不弹抽屉，放不下三栏时会话列表让位。
+  - 设置页 ≥ 840 dp 为“分区列表 + 页面”（`settingsPanes`、`showSection`），返回栈与手机一致，折回去仍是 首页 → 设置 → 分区。
+  - 半折叠（`LocalFold`，androidx.window 的 `isSeparating`）：左右折时两栏以铰链为界；上下折时消息止于铰链上方，输入框在下半屏；弹窗只占一侧（`besideFold`）。
+  - 内容列最宽 760 dp 并居中（`Modifier.readable`）；用户气泡按所在面板的 82% 计算，不按屏幕。
+  - `MainActivity` 与 `QuickActivity` 自行处理尺寸、方向、密度变化（manifest `configChanges`），折叠不重建界面，键盘、弹窗、登录网页都保留。例外：Android 10–12 且在 App 内选了语言时仍重建，因为包装后的 context 屏幕尺寸是固定的。对话、轨迹、列表在各布局里保持同一个组合位置（或 movable content），新增分栏时不要拆成两份。
 - 输入框位置一次只显示一样东西，优先级是：授权卡片 → 审批卡片 → 问题卡片 → 输入框。运行中发送的消息默认进入队列（可在设置里改）。附件支持最多 4 张图片，文档会复制到 `home/attachments`（从“DSH”里选的文件直接引用原文件，不复制）。
 - 输入框工具栏：`+`、权限标签、会话模式标签、上下文环、模型标签、发送。
+- 对话里的图片（#102，`ChatImages.kt` / `core/designsystem/ChatImage.kt`）：回复里的 markdown 图片（https、`data:`、本机路径，相对路径按会话工作目录）从文本中取出、显示成图片；`image` 内容块（用户附件、工具结果如 read_image 或插件发的表情、模型消息）按 dsh 附件存储的固定位置 `$DSH_HOME/attachments/v1/objects/<sha256 前两位>/<sha256>` 直接读取。点开是查看器（缩放、分享、保存到 `Pictures/DSH-Android`）；网络图片走 Coil（应用自己的 HttpURLConnection 客户端，磁盘缓存），GIF/WebP 会动。远程（SSH）会话的附件和本机路径在那台电脑上，显示为说明行。
+- 对话里的数学公式（#104，`ChatMath.kt` / `core/designsystem/Math.kt`）：`$…$`、`\(…\)` 行内，`$$…$$`、`\[…\]` 独立成块；`$` 按 pandoc 规则（开 `$` 后不接空白，闭 `$` 前不接空白、后不接数字），价格与 `$HOME` 不误判，代码与 `\$` 不动，未闭合（流式中）先显示源码。公式在 markdown 解析前换成私用区占位符（LaTeX 不被当 markdown），渲染器关掉 GFM 自带的 `$` 数学（`DshFlavour`）。排版用 RaTeX（Rust 实现的 KaTeX 兼容引擎，Canvas 绘制，不用 WebView），按源码+模式+字号+颜色缓存；行内公式是与文字基线对齐的 inline content，顶层块公式居中、过宽横向滚动，列表/引用里的块公式独占一行；长按复制 LaTeX，解析失败显示源码。
 - 设置 `SettingsScreen`：分为账号、通用、模型服务、能力（工具组开关）、会话模式（列表 + 编辑页）、用量、手机权限（`PermissionCatalog`，各项权限用到时才申请）、关于（自检 `ReliabilityDoctor`、引擎重启、崩溃记录）。
 - 视觉对齐 dsh Web：颜色、字号、圆角取自 dsh 的 ui-theme，映射到 Material 3，不启用动态取色。见 [design-tokens.md](design-tokens.md) 和 `core/designsystem/`。
 
@@ -185,7 +193,7 @@ dsh-base 自带 DeepSeek 账号 provider（OAuth + PKCE，凭据存在 `DSH_HOME
 
 ## 存储
 
-第三方服务商列表存在 DataStore（JSON），密钥存在 `SecretStore`。远程主机存在单独的 DataStore `remote_hosts`，密码 / 私钥同样在 `SecretStore`。用户的会话模式也存在 DataStore（JSON）。Room（`core/data/Database.kt`，版本 7）：`sessions`（含 `preset`、`modeId`、`muted`、会话自己的模型、分叉来源 `forkOf` / `forkKind`、远程主机 `hostId`）、`events`（原样的 dsh 事件，加上 App 本地记录 `app/*`，后者用负序号）、`rules`、`rule_runs`、`usage`（按天的 token 数）。设置存在 DataStore。dsh 自己在 `DSH_HOME` 里持久化会话，以便 resume。
+第三方服务商列表存在 DataStore（JSON），密钥存在 `SecretStore`。远程主机存在单独的 DataStore `remote_hosts`，密码 / 私钥同样在 `SecretStore`。用户的会话模式也存在 DataStore（JSON）。Room（`core/data/Database.kt`，版本 7）：`sessions`（含 `preset`、`modeId`、`muted`、会话自己的模型、分叉来源 `forkOf` / `forkKind`、远程主机 `hostId`）、`events`（原样的 dsh 事件，加上 App 本地记录 `app/*`，后者用负序号；其中 `app/card`、`app/undo` 是结果卡片和撤销记录）、`rules`、`rule_runs`、`usage`（按天的 token 数）。设置存在 DataStore。dsh 自己在 `DSH_HOME` 里持久化会话，以便 resume。
 
 Room 升级必须写 `Migration`（`Migrations.ALL`）：从 2 起的每个已发布版本都原地迁移（v2 → v3 只是 `ALTER TABLE sessions ADD COLUMN modeId TEXT`），只有预发布的 v1 还会被重建（`fallbackToDestructiveMigrationFrom(1)`）；降级安装才会清空。缺少迁移时 Room 直接报错，而不是悄悄删掉所有对话。`MigrationTest` 在 JVM 上用 sqlite-jdbc 按冻结的 v2 schema（`src/test/resources/room-schemas/2.json`）建库、灌数据、跑迁移 SQL，再逐列对照 Room 为当前版本导出的 schema（`app/schemas/`，构建时生成）。
 
@@ -200,4 +208,4 @@ js/build-engine.sh                # engine.zip + engine.sha256 → $OUT_DIR
 - 原生库：`native/build.sh` 交叉编译 Node 24.22.1（`--shared --dest-os=android`，Termux 补丁加少量自有补丁）、JNI 包装 `libdshengine.so`、flock 和 node-pty 两个插件（打包为 `libdsh_flock.so`、`libdsh_pty.so`）。产物以 GitHub Release 发布，tag 是 `native-node<版本>-<输入哈希>`。`librg.so` 是上游的 ripgrep 二进制。
 - 引擎包：用 npm 按 lockfile 安装锁定版本的 dsh，复制 `js/packages/*`（含 vendored 的 `@snnh/dsh-llm-service-lite`，其依赖必须已在 lockfile 树里且版本满足），打 `js/patches/*`，裁剪掉用不到的包，校验没有符号链接，生成确定性的 zip。
 - Gradle 属性：`dsh.nativeOut`（默认 `toolchains/out/jniLibs`）、`dsh.engineOut`（默认 `toolchains/out/engine`，即 build-engine.sh 的输出目录）、`dsh.thirdPartyOut`（Shizuku APK，默认 `toolchains/out/third-party`）、`dsh.fetchShizuku=false`（不内置 Shizuku）。在 arm64 Linux 主机上构建时需要传 `-Pandroid.aapt2FromMavenOverride=<arm64 aapt2>`。`toolchains/` 已被 gitignore。
-- 技术栈：Kotlin、Compose + Material 3、Hilt、Room、DataStore、kotlinx.serialization、Coil 3、multiplatform-markdown-renderer、Shizuku API、Play services location（只用于地理围栏）、pdfbox-android、Apache MINA SSHD + net.i2p eddsa（远程模式，约 +2.3 MB dex，不带 BouncyCastle）。
+- 技术栈：Kotlin、Compose + Material 3、Hilt、Room、DataStore、kotlinx.serialization、Coil 3、multiplatform-markdown-renderer、Shizuku API、Play services location（只用于地理围栏）、pdfbox-android、Apache MINA SSHD + net.i2p eddsa（远程模式，约 +2.3 MB dex，不带 BouncyCastle）、RaTeX（公式排版，arm64 .so + KaTeX 字体，约 +1.8 MB）。

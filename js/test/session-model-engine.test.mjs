@@ -194,3 +194,11 @@ test('an unknown route or an unsupported level is refused; null goes back to the
   await idle(sessionId)
   assert.deepEqual(sent('refused'), [{ model: 'chat-a', effort: undefined }])
 })
+
+test('android/models/list answers every registered route with the models it lists (#97)', async () => {
+  const { providers } = await engine.sdk.request('android/models/list', {})
+  const fake = providers.find(p => p.id === 'fake')
+  assert.ok(fake, `no fake route in ${JSON.stringify(providers.map(p => p.id))}`)
+  assert.deepEqual(fake.models.map(m => m.id).sort(), ['chat-a', 'kimi-k3'])
+  for (const p of providers) assert.ok(Array.isArray(p.models), `${p.id}: models is not an array`)
+})

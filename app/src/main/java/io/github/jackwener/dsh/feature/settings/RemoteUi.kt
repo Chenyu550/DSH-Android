@@ -98,13 +98,14 @@ class RemoteViewModel @Inject constructor(
     fun newId() = store.newId()
     fun setWorkspace(id: String?) = viewModelScope.launch { store.setWorkspace(id) }
     fun storedEnv(host: RemoteHost): String = store.secret(host, RemoteHost.Secret.Env).orEmpty()
-    fun hasSecret(host: RemoteHost, kind: RemoteHost.Secret) = store.secret(host, kind) != null
+    fun hasSecret(host: RemoteHost, kind: RemoteHost.Secret) = store.hasSecret(host, kind)
 
     /** Why [d] cannot be saved or tested (a string resource), or null. */
     fun invalid(d: RemoteDraft, existing: RemoteHost?): Int? = when {
         !RemoteAddress.valid(d.host) -> R.string.remote_invalid_host
         d.port.toIntOrNull()?.takeIf { it in 1..65535 } == null -> R.string.remote_invalid_port
         d.user.isBlank() || d.user.any { it.isWhitespace() } -> R.string.remote_invalid_user
+        '\n' in d.workdir || '\r' in d.workdir || '\n' in d.command || '\r' in d.command -> R.string.remote_invalid_env
         d.auth == RemoteAuth.Password && d.password.isEmpty() && existing?.let { hasSecret(it, RemoteHost.Secret.Password) } != true -> R.string.remote_need_password
         d.auth == RemoteAuth.Key && d.privateKey.isBlank() && existing?.let { hasSecret(it, RemoteHost.Secret.Key) } != true -> R.string.remote_need_key
         RemoteEnv.parse(d.env).isFailure -> R.string.remote_invalid_env
@@ -122,13 +123,12 @@ class RemoteViewModel @Inject constructor(
     suspend fun test(id: String, d: RemoteDraft, existing: RemoteHost?): RemoteTest {
         val h = host(id, d)
         val stored = existing ?: h
-        fun pick(v: String, kind: RemoteHost.Secret) = v.ifEmpty { store.secret(stored, kind) }
         val target = SshTarget(h.host, h.port, h.user,
-            password = if (h.auth == RemoteAuth.Password) pick(d.password, RemoteHost.Secret.Password) else null,
-            privateKey = if (h.auth == RemoteAuth.Key) pick(d.privateKey, RemoteHost.Secret.Key) else null,
-            passphrase = if (h.auth == RemoteAuth.Key) pick(d.passphrase, RemoteHost.Secret.Passphrase) else null,
+            password = if (h.auth == RemoteAuth.Password) d.password.ifEmpty { store.secret(stored, RemoteHost.Secret.Password) } else null,
+            privateKey = if (h.auth == RemoteAuth.Key) d.privateKey.ifBlank { store.secret(stored, RemoteHost.Secret.Key) } else null,
+            passphrase = if (h.auth == RemoteAuth.Key) d.passphrase.ifEmpty { if (d.privateKey.isNotBlank()) null else store.secret(stored, RemoteHost.Secret.Passphrase) } else null,
             trustedHostKey = h.hostKey)
-        val launch = store.launch(h).copy(env = store.launch(h).env.filter { it.first == "DEEPSEEK_API_KEY" } + RemoteEnv.parse(d.env).getOrDefault(emptyList()))
+        val launch = store.testLaunch(h, d.env)
         return try {
             RemoteTest.Ok(remotes.test(target, launch))
         } catch (e: RemoteException) {
@@ -142,28 +142,48 @@ class RemoteViewModel @Inject constructor(
 
     fun save(id: String, d: RemoteDraft, existing: RemoteHost?, onDone: () -> Unit) = viewModelScope.launch {
         val h = host(id, d)
+        val prevEnv = existing?.let { withContext(Dispatchers.IO) { storedEnv(it) } }.orEmpty()
+        val secretsChanged = d.password.isNotEmpty() || d.privateKey.isNotBlank() || d.passphrase.isNotEmpty() || d.env.trim() != prevEnv
         store.save(h, RemoteSecrets(
             password = if (d.auth == RemoteAuth.Password) d.password.ifEmpty { null } else "",
             privateKey = if (d.auth == RemoteAuth.Key) d.privateKey.ifBlank { null } else "",
             passphrase = if (d.auth == RemoteAuth.Key) d.passphrase.ifEmpty { if (d.privateKey.isNotBlank()) "" else null } else "",
             env = d.env.trim(),
         ))
-        // A live link runs on the old values: the next message connects with the new ones.
-        if (existing != null && existing != h) remotes.reset(id)
+        // A live link runs on the old values: stop any active turns cleanly before resetting it.
+        if (existing != null && (existing != h || secretsChanged)) {
+            sessions.stopHost(id)
+            remotes.reset(id)
+        }
         onDone()
     }
 
     /** Removes the entry, its secrets and its conversations on this phone (the computer keeps its dsh sessions). */
     fun delete(id: String, onDone: () -> Unit) = viewModelScope.launch {
-        remotes.reset(id)
-        sessions.deleteHostConversations(id)
+        sessions.stopHost(id)
+        remotes.remove(id)
+        // Clear workspace in RemoteHostStore BEFORE deleting conversations so HomeViewModel.newSession() moves to phone.
         store.delete(id)
+        sessions.deleteHostConversations(id)
         onDone()
     }
 
-    /** A private key file picked with the system picker (≤ 64 KB of text). */
+    /** A private key file picked with the system picker (≤ 64 KB of text; minSdk 29 safe). */
     suspend fun readKey(uri: Uri): String? = withContext(Dispatchers.IO) {
-        runCatching { context.contentResolver.openInputStream(uri)?.use { String(it.readNBytes(65536)) } }.getOrNull()
+        runCatching {
+            context.contentResolver.openInputStream(uri)?.use { input ->
+                val out = java.io.ByteArrayOutputStream()
+                val buf = ByteArray(4096)
+                var remaining = 65536
+                while (remaining > 0) {
+                    val n = input.read(buf, 0, minOf(buf.size, remaining))
+                    if (n < 0) break
+                    out.write(buf, 0, n)
+                    remaining -= n
+                }
+                String(out.toByteArray(), Charsets.UTF_8)
+            }
+        }.getOrNull()
     }
 }
 
@@ -231,77 +251,100 @@ fun RemoteHostPage(vm: RemoteViewModel, hostId: String?, onDone: () -> Unit) {
     var port by rememberSaveable { mutableStateOf((existing?.port ?: 22).toString()) }
     var user by rememberSaveable { mutableStateOf(existing?.user.orEmpty()) }
     var auth by rememberSaveable { mutableStateOf(existing?.auth ?: RemoteAuth.Password) }
-    var password by rememberSaveable { mutableStateOf("") }
-    var privateKey by rememberSaveable { mutableStateOf("") }
-    var passphrase by rememberSaveable { mutableStateOf("") }
+    // Secrets stay in memory only (never in rememberSaveable / onSaveInstanceState Bundle).
+    var password by remember { mutableStateOf("") }
+    var privateKey by remember { mutableStateOf("") }
+    var passphrase by remember { mutableStateOf("") }
     var workdir by rememberSaveable { mutableStateOf(existing?.workdir.orEmpty()) }
     var command by rememberSaveable { mutableStateOf(existing?.dshCommand ?: RemoteHost.DEFAULT_COMMAND) }
     var provider by rememberSaveable { mutableStateOf(existing?.provider ?: RemoteHost.DEFAULT_PROVIDER) }
     var model by rememberSaveable { mutableStateOf(existing?.model ?: DEFAULT_DEEPSEEK_MODEL) }
     var share by rememberSaveable { mutableStateOf(existing?.shareApiKey ?: true) }
-    var env by rememberSaveable { mutableStateOf(existing?.let(vm::storedEnv).orEmpty()) }
+    var env by remember { mutableStateOf("") }
+    LaunchedEffect(existing?.id) {
+        if (existing != null) env = withContext(Dispatchers.IO) { vm.storedEnv(existing) }
+    }
     var hostKey by rememberSaveable { mutableStateOf(existing?.hostKey) }
     var fingerprint by rememberSaveable { mutableStateOf(existing?.hostKeyFingerprint) }
     var test by remember { mutableStateOf<RemoteTest?>(null) }
+    var testJob by remember { mutableStateOf<kotlinx.coroutines.Job?>(null) }
     var confirmDelete by remember { mutableStateOf(false) }
+    val clearTest = { testJob?.cancel(); testJob = null; test = null }
     // A different address is a different server: its key starts untrusted (no false "changed" alarm).
-    val resetKey = { h: String, p: String ->
-        val same = existing != null && RemoteAddress.normalize(h) == RemoteAddress.normalize(existing.host) && p == existing.port.toString()
-        hostKey = existing?.hostKey?.takeIf { same }; fingerprint = existing?.hostKeyFingerprint?.takeIf { same }
+    val onAddressChange = { prevHost: String, prevPort: String, nextHost: String, nextPort: String ->
+        if (RemoteAddress.normalize(prevHost) != RemoteAddress.normalize(nextHost) || prevPort != nextPort) {
+            val same = existing != null && RemoteAddress.normalize(nextHost) == RemoteAddress.normalize(existing.host) && nextPort == existing.port.toString()
+            hostKey = existing?.hostKey?.takeIf { same }; fingerprint = existing?.hostKeyFingerprint?.takeIf { same }
+        }
     }
     val draft = { RemoteDraft(name, host, port, user, auth, password, privateKey, passphrase, workdir, command, provider, model, share, env, hostKey, fingerprint) }
     val problem = vm.invalid(draft(), existing)
-    val runTest = { scope.launch { test = RemoteTest.Running; test = vm.test(id, draft(), existing) } }
+    val runTest = {
+        testJob?.cancel()
+        val d = draft()
+        test = RemoteTest.Running
+        var job: kotlinx.coroutines.Job? = null
+        job = scope.launch {
+            val result = vm.test(id, d, existing)
+            if (testJob === job) test = result
+        }
+        testJob = job
+    }
     val pickKey = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
-        uri?.let { scope.launch { vm.readKey(it)?.let { k -> privateKey = k; test = null } } }
+        uri?.let { scope.launch { vm.readKey(it)?.let { k -> privateKey = k; clearTest() } } }
     }
     val storedNote = stringResource(R.string.remote_secret_stored)
+    val hasStoredPassword = remember(existing?.id) { existing != null && vm.hasSecret(existing, RemoteHost.Secret.Password) }
+    val hasStoredKey = remember(existing?.id) { existing != null && vm.hasSecret(existing, RemoteHost.Secret.Key) }
+    val hasStoredPassphrase = remember(existing?.id) { existing != null && vm.hasSecret(existing, RemoteHost.Secret.Passphrase) }
 
     Spacer(Modifier.height(8.dp))
     SettingsCard {
         SettingsRow(stringResource(R.string.remote_name), null, divider = false, stacked = true) { DInput(name, { name = it.take(40) }, placeholder = stringResource(R.string.remote_name_hint)) }
         SettingsRow(stringResource(R.string.remote_host), stringResource(R.string.remote_host_desc), stacked = true) {
-            DInput(host, { host = it.trim(); resetKey(host, port); test = null }, placeholder = "192.168.1.10", keyboardType = KeyboardType.Uri)
+            DInput(host, { val prev = host; host = it.trim(); onAddressChange(prev, port, host, port); clearTest() }, placeholder = "192.168.1.10", keyboardType = KeyboardType.Uri)
         }
-        SettingsRow(stringResource(R.string.remote_port), null, stacked = true) { DInput(port, { port = it.filter(Char::isDigit).take(5); resetKey(host, port); test = null }, keyboardType = KeyboardType.Number) }
-        SettingsRow(stringResource(R.string.remote_user), null, stacked = true) { DInput(user, { user = it.trim(); test = null }, placeholder = "me") }
+        SettingsRow(stringResource(R.string.remote_port), null, stacked = true) {
+            DInput(port, { val prev = port; port = it.filter(Char::isDigit).take(5); onAddressChange(host, prev, host, port); clearTest() }, keyboardType = KeyboardType.Number)
+        }
+        SettingsRow(stringResource(R.string.remote_user), null, stacked = true) { DInput(user, { user = it.trim(); clearTest() }, placeholder = "me") }
         SettingsRow(stringResource(R.string.remote_auth), null, stacked = true) {
-            Segmented(listOf(stringResource(R.string.remote_auth_password), stringResource(R.string.remote_auth_key)), auth.ordinal, { auth = RemoteAuth.entries[it]; test = null })
+            Segmented(listOf(stringResource(R.string.remote_auth_password), stringResource(R.string.remote_auth_key)), auth.ordinal, { auth = RemoteAuth.entries[it]; clearTest() })
         }
         if (auth == RemoteAuth.Password) {
             SettingsRow(stringResource(R.string.remote_password), null, stacked = true) {
-                DInput(password, { password = it; test = null }, secret = true,
-                    placeholder = if (existing != null && vm.hasSecret(existing, RemoteHost.Secret.Password)) storedNote else "")
+                DInput(password, { password = it; clearTest() }, secret = true,
+                    placeholder = if (hasStoredPassword) storedNote else "")
             }
         } else {
             SettingsRow(stringResource(R.string.remote_key), stringResource(R.string.remote_key_desc), stacked = true) {
-                DInput(privateKey, { privateKey = it; test = null }, singleLine = false, minHeight = 72.dp,
-                    placeholder = if (existing != null && vm.hasSecret(existing, RemoteHost.Secret.Key)) storedNote else "-----BEGIN OPENSSH PRIVATE KEY-----")
+                DInput(privateKey, { privateKey = it; clearTest() }, singleLine = false, minHeight = 72.dp,
+                    placeholder = if (hasStoredKey) storedNote else "-----BEGIN OPENSSH PRIVATE KEY-----")
                 DButton(stringResource(R.string.remote_key_file), { pickKey.launch(arrayOf("*/*")) }, size = BtnSize.Sm, variant = BtnVariant.Outline)
             }
             SettingsRow(stringResource(R.string.remote_passphrase), stringResource(R.string.remote_passphrase_desc), stacked = true) {
-                DInput(passphrase, { passphrase = it; test = null }, secret = true,
-                    placeholder = if (existing != null && vm.hasSecret(existing, RemoteHost.Secret.Passphrase)) storedNote else "")
+                DInput(passphrase, { passphrase = it; clearTest() }, secret = true,
+                    placeholder = if (hasStoredPassphrase) storedNote else "")
             }
         }
     }
     SettingsGroupTitle(stringResource(R.string.remote_dsh_group))
     SettingsCard {
         SettingsRow(stringResource(R.string.remote_workdir), stringResource(R.string.remote_workdir_desc), divider = false, stacked = true) {
-            DInput(workdir, { workdir = it; test = null }, placeholder = "~/projects")
+            DInput(workdir, { workdir = it; clearTest() }, placeholder = "~/projects")
         }
         SettingsRow(stringResource(R.string.remote_command), stringResource(R.string.remote_command_desc), stacked = true) {
-            DInput(command, { command = it; test = null }, placeholder = RemoteHost.DEFAULT_COMMAND)
+            DInput(command, { command = it; clearTest() }, placeholder = RemoteHost.DEFAULT_COMMAND)
         }
         SettingsRow(stringResource(R.string.remote_model), stringResource(R.string.remote_model_desc), stacked = true) {
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                DInput(provider, { provider = it.trim(); test = null }, Modifier.weight(1f), placeholder = RemoteHost.DEFAULT_PROVIDER)
-                DInput(model, { model = it.trim(); test = null }, Modifier.weight(1f), placeholder = DEFAULT_DEEPSEEK_MODEL)
+                DInput(provider, { provider = it.trim(); clearTest() }, Modifier.weight(1f), placeholder = RemoteHost.DEFAULT_PROVIDER)
+                DInput(model, { model = it.trim(); clearTest() }, Modifier.weight(1f), placeholder = DEFAULT_DEEPSEEK_MODEL)
             }
         }
-        SettingsRow(stringResource(R.string.remote_share_key), stringResource(R.string.remote_share_key_desc), trailing = { DSwitch(share, { share = it; test = null }) })
+        SettingsRow(stringResource(R.string.remote_share_key), stringResource(R.string.remote_share_key_desc), trailing = { DSwitch(share, { share = it; clearTest() }) })
         SettingsRow(stringResource(R.string.remote_env), stringResource(R.string.remote_env_desc), stacked = true) {
-            DInput(env, { env = it; test = null }, singleLine = false, minHeight = 72.dp, placeholder = "HTTPS_PROXY=http://127.0.0.1:7890")
+            DInput(env, { env = it; clearTest() }, singleLine = false, minHeight = 72.dp, placeholder = "HTTPS_PROXY=http://127.0.0.1:7890")
         }
     }
     SettingsGroupTitle(stringResource(R.string.remote_hostkey))

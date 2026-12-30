@@ -3,6 +3,8 @@ package io.github.jackwener.dsh.feature.trajectory
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ColumnScope
+import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -56,36 +58,50 @@ private enum class Tab(val label: Int) { Input(R.string.tab_input), Output(R.str
 /** Record inspector (dsh trajectory cell detail) as a bottom sheet: 输入 / 输出 / 耗时 / 图片. */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-fun Inspector(r: TrajRecord, sessionId: String, onDismiss: () -> Unit) {
+fun Inspector(r: TrajRecord, sessionId: String, remote: Boolean = false, onDismiss: () -> Unit) {
+    val c = Dsh.colors
+    val sheet = rememberModalBottomSheetState(skipPartiallyExpanded = true)
+    ModalBottomSheet(onDismiss, sheetState = sheet, containerColor = c.bgLayer2, shape = Radius.panel.copy(bottomStart = androidx.compose.foundation.shape.CornerSize(0.dp), bottomEnd = androidx.compose.foundation.shape.CornerSize(0.dp)),
+        scrimColor = c.scrim, tonalElevation = 0.dp) {
+        Column(Modifier.fillMaxWidth().heightIn(max = (LocalConfiguration.current.screenHeightDp * 0.85f).dp).navigationBarsPadding().padding(horizontal = 16.dp)) {
+            InspectorContent(r, sessionId, remote, onBack = null)
+        }
+    }
+}
+
+/** The same record filling the trajectory's own pane beside the conversation (#122); [onClose] returns to the records. */
+@Composable
+fun InspectorPane(r: TrajRecord, sessionId: String, remote: Boolean, onClose: () -> Unit) =
+    Column(Modifier.fillMaxSize().padding(horizontal = 12.dp, vertical = 4.dp)) { InspectorContent(r, sessionId, remote, onBack = onClose) }
+
+@Composable
+private fun ColumnScope.InspectorContent(r: TrajRecord, sessionId: String, remote: Boolean, onBack: (() -> Unit)?) {
     val c = Dsh.colors
     val context = LocalContext.current
     val shots = remember(r.id) { r.callId?.let { ShotStore.files(context, sessionId, it) } ?: emptyList() }
     val tabs = remember(shots) { Tab.entries.filter { it != Tab.Images || shots.isNotEmpty() } }
     var tab by remember(r.id) { mutableIntStateOf(if (r.kind == RecordKind.Tool || r.kind == RecordKind.Subtool) 0 else 1) }
-    val sheet = rememberModalBottomSheetState(skipPartiallyExpanded = true)
-    ModalBottomSheet(onDismiss, sheetState = sheet, containerColor = c.bgLayer2, shape = Radius.panel.copy(bottomStart = androidx.compose.foundation.shape.CornerSize(0.dp), bottomEnd = androidx.compose.foundation.shape.CornerSize(0.dp)),
-        scrimColor = c.scrim, tonalElevation = 0.dp) {
-        Column(Modifier.fillMaxWidth().heightIn(max = (LocalConfiguration.current.screenHeightDp * 0.85f).dp).navigationBarsPadding().padding(horizontal = 16.dp)) {
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                Tag(stringResource(kindLabel(r.kind)), if (r.status == RecordStatus.Failed) Tone.Error else Tone.Neutral)
-                Spacer(Modifier.width(8.dp))
-                Text(when (r.kind) {
-                    RecordKind.Tool, RecordKind.Subtool -> stringResource(ToolPresentation.info(r.toolName ?: "").title) + " · " + (r.toolName ?: "")
-                    else -> r.title.lineSequence().firstOrNull() ?: ""
-                }, Modifier.weight(1f), style = DshType.s14m, color = c.labelPrimary, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                IconBtn(R.drawable.dsw_copy_outline, { copyText(context, prettyJson((r.resultRaw ?: r.raw).toString())) }, contentDescription = stringResource(R.string.copy_json))
-            }
-            Spacer(Modifier.padding(4.dp))
-            Segmented(tabs.map { stringResource(it.label) }, tab.coerceAtMost(tabs.lastIndex), { tab = it })
-            Spacer(Modifier.padding(6.dp))
-            Column(Modifier.weight(1f, fill = false).verticalScroll(rememberScrollState()).padding(bottom = 16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                when (tabs[tab.coerceAtMost(tabs.lastIndex)]) {
-                    Tab.Input -> InputTab(r)
-                    Tab.Output -> OutputTab(r)
-                    Tab.Timing -> TimingTab(r)
-                    Tab.Images -> shots.forEach { Screenshot(it, maxHeight = 480.dp) }
-                }
-            }
+    Row(verticalAlignment = Alignment.CenterVertically) {
+        if (onBack != null) IconBtn(R.drawable.dsw_chevron_left_outline, onBack, contentDescription = stringResource(R.string.back))
+        Tag(stringResource(kindLabel(r.kind)), if (r.status == RecordStatus.Failed) Tone.Error else Tone.Neutral)
+        Spacer(Modifier.width(8.dp))
+        Text(when (r.kind) {
+            RecordKind.Tool, RecordKind.Subtool -> stringResource(ToolPresentation.info(r.toolName ?: "").title) + " · " + (r.toolName ?: "")
+            else -> r.title.lineSequence().firstOrNull() ?: ""
+        }, Modifier.weight(1f), style = DshType.s14m, color = c.labelPrimary, maxLines = 1, overflow = TextOverflow.Ellipsis)
+        IconBtn(R.drawable.dsw_copy_outline, { copyText(context, prettyJson((r.resultRaw ?: r.raw).toString())) }, contentDescription = stringResource(R.string.copy_json))
+    }
+    Spacer(Modifier.padding(4.dp))
+    Segmented(tabs.map { stringResource(it.label) }, tab.coerceAtMost(tabs.lastIndex), { tab = it })
+    Spacer(Modifier.padding(6.dp))
+    Column(Modifier.weight(1f, fill = false).verticalScroll(rememberScrollState()).padding(bottom = 16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+        when (tabs[tab.coerceAtMost(tabs.lastIndex)]) {
+            Tab.Input -> InputTab(r)
+            Tab.Output -> androidx.compose.runtime.CompositionLocalProvider(io.github.jackwener.dsh.feature.conversation.cards.LocalCardHost provides
+                remember(sessionId, remote) { io.github.jackwener.dsh.feature.conversation.cards.CardHost(sessionId, remote, null, null, { false },
+                    { io.github.jackwener.dsh.core.capability.UndoLedger.Outcome.Gone }) }) { OutputTab(r) }
+            Tab.Timing -> TimingTab(r)
+            Tab.Images -> shots.forEach { Screenshot(it, maxHeight = 480.dp) }
         }
     }
 }
@@ -109,6 +125,12 @@ private fun InputTab(r: TrajRecord) {
 private fun OutputTab(r: TrajRecord) {
     val c = Dsh.colors
     val text = r.output
+    // The two readers of one result side by side (docs/RESULT-CARDS.md §4): the user's card, then the model's text.
+    r.card?.let { card ->
+        Text(stringResource(R.string.card_inspect_card), style = DshType.xxs12m, color = c.labelTertiary)
+        io.github.jackwener.dsh.feature.conversation.cards.ResultCard(card, r.callId ?: r.id, undone = false, turnEnd = null, undo = false)
+        Text(stringResource(R.string.card_inspect_model), style = DshType.xxs12m, color = c.labelTertiary)
+    }
     if (text.isNullOrBlank()) Text(stringResource(if (r.status == RecordStatus.Pending) R.string.code_running else R.string.traj_no_output), style = DshType.xs13, color = c.labelTertiary)
     else CodeCard(text, label = stringResource(R.string.col_output), maxHeight = 600.dp)
     if (r.tools.isNotEmpty()) KeyValue(stringResource(R.string.col_tools), r.tools.joinToString(", "), mono = true)

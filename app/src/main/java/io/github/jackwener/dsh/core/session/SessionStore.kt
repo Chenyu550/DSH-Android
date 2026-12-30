@@ -4,6 +4,9 @@ import android.content.Context
 import dagger.hilt.android.qualifiers.ApplicationContext
 import io.github.jackwener.dsh.R
 import io.github.jackwener.dsh.core.capability.CapabilityHub
+import io.github.jackwener.dsh.core.capability.Card
+import io.github.jackwener.dsh.core.capability.Cards
+import io.github.jackwener.dsh.core.capability.UndoLedger
 import io.github.jackwener.dsh.core.capability.ShotStore
 import io.github.jackwener.dsh.core.data.EventEntity
 import io.github.jackwener.dsh.core.data.RuleDao
@@ -20,6 +23,7 @@ import io.github.jackwener.dsh.core.engine.TurnWakeLock
 import io.github.jackwener.dsh.core.engine.EngineStartException
 import io.github.jackwener.dsh.core.engine.JsonRpcException
 import io.github.jackwener.dsh.core.engine.NoCredentialsException
+import io.github.jackwener.dsh.core.extensions.PluginCommand
 import io.github.jackwener.dsh.core.engine.RpcJson
 import io.github.jackwener.dsh.core.engine.SdkEngine
 import io.github.jackwener.dsh.core.remote.RemoteEngine
@@ -103,6 +107,8 @@ class SessionStore @Inject constructor(
     private val extensions: dagger.Lazy<io.github.jackwener.dsh.core.extensions.ExtensionsRepository>,
     /** Remote mode (#51): conversations of a host run on that computer's dsh, everything else on [engine]. */
     private val remotes: RemoteEngines,
+    /** How to put back what a Change card's call changed (docs/RESULT-CARDS.md §3). */
+    private val undo: UndoLedger,
 ) {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default + CoroutineExceptionHandler { _, e -> android.util.Log.e(TAG, "session task crashed", e) })
     private val states = ConcurrentHashMap<String, MutableStateFlow<SessionLive>>()
@@ -203,16 +209,20 @@ class SessionStore @Inject constructor(
             else -> RowStatus.Idle
         }
         if (sessionId.substringBefore('/') in ownedRoots) _status.update { if (it[sessionId] == st) it else it + (sessionId to st) }
+        updateWakeLock()
+    }
+
+    private fun updateWakeLock() {
         // CPU stays awake only while some turn is actively running (not while it waits for the user, an unlock or the network).
         if (states.values.any { it.value.running && !it.value.hasPendingRequest && !it.value.waitingForUnlock && !it.value.waitingForNetwork }) wakeLock.hold() else wakeLock.release()
     }
 
     private fun EventEntity.toLogged() = LoggedEvent(seq, type, time, RpcJson.parseToJsonElement(json) as JsonObject)
 
-    fun hasRunning() = states.values.any { it.value.running }
+    fun hasRunning() = states.values.any { it.value.running || it.value.runningCommand }
 
     /** Whether a conversation of [hostId] (null = this phone) runs. */
-    fun hasRunning(hostId: String?) = states.values.any { it.value.running && it.value.hostId == hostId }
+    fun hasRunning(hostId: String?) = states.values.any { (it.value.running || it.value.runningCommand) && it.value.hostId == hostId }
 
     /** The runtime of [hostId]'s conversations: this phone's engine (null) or that computer's dsh (#51). */
     private fun engineOf(hostId: String?): SdkEngine = hostId?.let(remotes::engine) ?: engine
@@ -232,7 +242,7 @@ class SessionStore @Inject constructor(
      * one, but a running session that is steered (sent to again mid-turn) is: [prompt] leaves its
      * startingEngine unset, so a route change never restarts the engine under it.
      */
-    fun hasEngineRuns() = states.values.any { it.value.running && !it.value.startingEngine && it.value.hostId == null }
+    fun hasEngineRuns() = states.values.any { (it.value.running && !it.value.startingEngine || it.value.runningCommand) && it.value.hostId == null }
 
     fun newSessionId(): String = UUID.randomUUID().toString()
 
@@ -287,19 +297,133 @@ class SessionStore @Inject constructor(
     suspend fun send(sessionId: String, text: String, images: List<Pair<String, String>> = emptyList(), now: Boolean = false) {
         // The session's preset is the store's (row value, or the settings default for a new id;
         // setPreset changes it): a caller's copy can belong to the previously shown session.
+        val initial = flowOf(sessionId).value
+        // A plugin's "/" command (#100) runs now, in the engine's command registry; a "/word" no plugin has is a message.
+        if (initial.hostId == null && PluginCommand.nameOf(text)?.let { pluginCommand(it) } != null) { command(sessionId, text.trim(), images); return }
+        // Re-read after pluginCommand() may have suspended (the running turn may have finished meanwhile).
         val live = flowOf(sessionId).value
-        if (live.running && !now && images.isEmpty()) {
+        // Stock remote dsh has no steer mode (#51): queue text instead of sending a concurrent session/prompt.
+        if (live.running && (!now || live.hostId != null) && images.isEmpty()) {
             mutate(sessionId) { it.copy(queue = it.queue + QueuedMessage(UUID.randomUUID().toString(), text)) }
             return
         }
+        if (live.running && live.hostId != null) {
+            // Remote turn running with images: don't send a second concurrent session/prompt that fails the active turn.
+            if (text.isNotBlank()) mutate(sessionId) { it.copy(queue = it.queue + QueuedMessage(UUID.randomUUID().toString(), text)) }
+            return
+        }
         if (live.steerable) steer(sessionId, text, images) else prompt(sessionId, text, images = images)
+    }
+
+    /** Third-party plugins' "/" commands (#100), as the engine last reported them. */
+    val pluginCommands: StateFlow<List<PluginCommand>> by lazy { extensions.get().store.commands }
+
+    /** The "/" list opened: ask a running engine again (never started just for this). */
+    fun refreshPluginCommands() {
+        if (engine.state.value == EngineState.Ready) scope.launch { extensions.get().store.refreshCommands() }
+    }
+
+    /** Whether any third-party plugin bundle is enabled on disk (avoids booting a stopped engine for every `/word`). */
+    private fun mayHaveEnabledPlugins(): Boolean {
+        val known = extensions.get().store.list.value
+        if (known != null) return known.plugins.any { it.enabled }
+        val manifest = java.io.File(context.filesDir, "dsh-home/profiles/android/package.json")
+        return runCatching { manifest.exists() && manifest.readText().contains("\"dependencies\"") }.getOrDefault(false)
+    }
+
+    /** The plugin command [name], asking the engine (started if needed only when plugins may be enabled). */
+    private suspend fun pluginCommand(name: String): PluginCommand? {
+        pluginCommands.value.firstOrNull { it.name == name }?.let { return it }
+        if (engine.state.value != EngineState.Ready && !mayHaveEnabledPlugins()) return null
+        return extensions.get().store.refreshCommands()?.firstOrNull { it.name == name }
+    }
+
+    /**
+     * Runs a plugin's command [line] through `session/query` (js patch 25, ENGINE-CONTRACT §2.8): dsh's registry
+     * runs the handler without a model turn and logs `command/run` / `command/done`, which the conversation shows.
+     * What the command does to the conversation arrives as ordinary events (a rewind's replacement marker, a turn
+     * it starts). A failure before the engine ran it is logged as an `app/command` record.
+     */
+    private suspend fun command(sessionId: String, line: String, images: List<Pair<String, String>>) {
+        val now = System.currentTimeMillis()
+        val existing = dao.get(sessionId)
+        val live = flowOf(sessionId).value
+        val runsBefore = live.events.count { it.type == "command/run" }
+        val ownModel = live.model ?: settings.current().takeIf { existing == null && ruleIdOfSession(sessionId) == null && live.hostId == null }?.let(SessionModels::default)
+        if (existing == null) dao.upsert(SessionEntity(sessionId, line.lineSequence().first().take(40), now, now, null, preset = live.preset.id, modeId = live.modeId,
+            modelProvider = ownModel?.provider, modelId = ownModel?.model, modelEffort = ownModel?.effort, hostId = live.hostId))
+        mutate(sessionId) { it.copy(exists = true, runningCommand = true, model = it.model ?: ownModel) }
+        ownedRoots += sessionId
+        engine.cancelIdleShutdown()
+        var queried = false
+        try {
+            val model = runModel(sessionId)
+            val sdk = engine.sdk(engine.sessionRoute(model))
+            engine.markSessionOpened()
+            val gen = engine.generation
+            if (resumedIn[sessionId] != gen && (live.events.none { it.seq >= 0 } || resume(sdk, sessionId))) resumedIn[sessionId] = gen
+            // A command may start a turn (a plugin's follow-up): the conversation's settings go first, as for a prompt.
+            sendPreset(sdk, sessionId, flowOf(sessionId).value.preset)
+            sendMode(sdk, sessionId, flowOf(sessionId).value.modeId)
+            sendModel(sdk, sessionId, engine.sessionRoute(model))
+            sendPendingWorkingDirectory(sdk, sessionId)
+            val req = buildJsonObject {
+                put("sessionId", sessionId)
+                putJsonArray("contentBlocks") {
+                    addJsonObject { put("type", "text"); put("text", line) }
+                    images.forEach { (mime, data) -> addJsonObject { put("type", "image"); put("mimeType", mime); put("data", data) } }
+                }
+            }
+            queried = true
+            val resp = try {
+                sdk.request("session/query", req) as? JsonObject
+            } catch (e: JsonRpcException) {
+                if (!SessionOpen.alreadyExists(e.message) || sessionId in deletedIds) throw e
+                if (!resume(sdk, sessionId)) throw e
+                resumedIn[sessionId] = gen
+                sendPreset(sdk, sessionId, flowOf(sessionId).value.preset)
+                sendMode(sdk, sessionId, flowOf(sessionId).value.modeId)
+                sendModel(sdk, sessionId, engine.sessionRoute(model))
+                sendPendingWorkingDirectory(sdk, sessionId)
+                sdk.request("session/query", req) as? JsonObject
+            }
+            if (resp?.s("kind") == "prompt") {
+                // Plugin command disappeared since list refresh: session/query fell through to a regular prompt.
+                dao.setRunning(sessionId, true)
+                mutate(sessionId) { it.copy(running = true, runStartedAt = it.runStartedAt ?: System.currentTimeMillis()) }
+            }
+        } catch (e: kotlinx.coroutines.CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            android.util.Log.w(TAG, "command in $sessionId failed: ${e.message}")
+            // A handler that threw is already logged by the engine (its command/done); let queued notifications drain before checking.
+            if (queried && e is JsonRpcException) delay(60)
+            val logged = flowOf(sessionId).value.events.count { it.type == "command/run" } > runsBefore
+            if (!logged) appendLocal(sessionId, "app/command", buildJsonObject {
+                put("line", line)
+                put("error", e.message ?: e.javaClass.simpleName)
+            })
+        } finally {
+            mutate(sessionId) { it.copy(runningCommand = false) }
+            if (!hasRunning(null)) engine.scheduleIdleShutdown()
+        }
     }
 
     fun removeQueued(sessionId: String, id: String) = scope.launch { mutate(sessionId) { s -> s.copy(queue = s.queue.filterNot { it.id == id }) } }
 
     /** 立即发送 on a queued message: steered into the running turn, or a new prompt when none runs. */
     suspend fun sendQueuedNow(sessionId: String, id: String) {
-        val q = flowOf(sessionId).value.queue.firstOrNull { it.id == id } ?: return
+        val live = flowOf(sessionId).value
+        val q = live.queue.firstOrNull { it.id == id } ?: return
+        // A computer's stock dsh has no steer mode (#51): it cannot take a message into the running turn
+        // (a second concurrent session/prompt would fail that turn). "Send now" promotes it to the head
+        // of the queue — the next turn sends it first — instead of silently doing nothing. Locally the
+        // same gesture steers into the running turn; both mean "this one goes first".
+        if (live.running && live.hostId != null) {
+            if (live.queue.firstOrNull()?.id == id) return
+            mutate(sessionId) { s -> s.copy(queue = listOf(q) + s.queue.filterNot { it.id == id }) }
+            return
+        }
         mutate(sessionId) { s -> s.copy(queue = s.queue.filterNot { it.id == id }) }
         if (flowOf(sessionId).value.steerable) steer(sessionId, q.text) else prompt(sessionId, q.text)
     }
@@ -322,9 +446,14 @@ class SessionStore @Inject constructor(
         // The user spoke: the capability guards start again, as for a prompt (steering stays the same task).
         capabilities.onUserPrompt(sessionId, text)
         try {
-            val result = engine.sdk().request("session/prompt", buildJsonObject {
+            // Use this conversation's own model route, exactly as prompt() does (#53). The default route
+            // can demand DeepSeek credentials even when the session runs on a third-party/plugin model,
+            // which refuses every steer and silently dumps it into the queue.
+            val model = runModel(sessionId)
+            val result = engine.sdk(engine.sessionRoute(model)).request("session/prompt", buildJsonObject {
                 put("sessionId", sessionId)
                 putJsonArray("contentBlocks") {
+                    CardNotes.pending(flowOf(sessionId).value.events)?.let { addJsonObject { put("type", "text"); put("text", it) } }
                     addJsonObject { put("type", "text"); put("text", text) }
                     images.forEach { (mime, data) -> addJsonObject { put("type", "image"); put("mimeType", mime); put("data", data) } }
                 }
@@ -403,9 +532,12 @@ class SessionStore @Inject constructor(
             }
             // Stock dsh's session/working-directory/set (a remote conversation never has one pending: no phone folder there, #51).
             sendPendingWorkingDirectory(sdk, sessionId)
+            // What the user undid on result cards since the model last heard from them (§3): a note before the message.
+            val note = CardNotes.pending(flowOf(sessionId).value.events)
             val request = buildJsonObject {
                 put("sessionId", sessionId)
                 putJsonArray("contentBlocks") {
+                    note?.let { addJsonObject { put("type", "text"); put("text", it) } }
                     addJsonObject { put("type", "text"); put("text", text) }
                     // An edited / retried message's own attachments (#2): dsh's durable references, sent as they were stored.
                     attachments.forEach { add(it) }
@@ -493,8 +625,9 @@ class SessionStore @Inject constructor(
         mutate(sessionId) { it.copy(running = true, startingEngine = true, runStartedAt = System.currentTimeMillis()) }
         val othersRunning = states.values.any { it.value.running && it.value.sessionId != sessionId }
         if (error.kind == "engine" && flowOf(sessionId).value.hostId == null && engine.state.value == EngineState.Ready && !othersRunning) {
-            stopping = true
-            try { engine.stop() } finally { stopping = false }
+            val key = runtimeKey(engine)
+            stoppingRuntimes += key
+            try { engine.stop() } finally { stoppingRuntimes -= key }
             // The user tapped Stop while the engine restarted.
             if (!flowOf(sessionId).value.running) return
         }
@@ -534,13 +667,50 @@ class SessionStore @Inject constructor(
             val attempt = attempts[sessionId] ?: 0
             if (errorReported.put(sessionId, attempt) == attempt) return
         }
-        val e = LoggedEvent(localSeq.decrementAndGet(), type, System.currentTimeMillis(), data)
+        val lastLocalTime = states[sessionId]?.value?.events?.lastOrNull { it.seq < 0 }?.time ?: 0L
+        val time = maxOf(System.currentTimeMillis(), lastLocalTime + 1L)
+        val e = LoggedEvent(localSeq.decrementAndGet(), type, time, data)
         if (dao.get(sessionId) != null) dao.insertEvent(EventEntity(sessionId, e.seq, type, data.toString(), e.time))
         mutate(sessionId) { s -> if (s.events.any { it.seq == e.seq }) s else s.copy(events = s.events + e) }
     }
 
-    /** Set while this store stops the engine itself; the resulting channel close is not a crash. */
-    @Volatile private var stopping = false
+    // ---- result cards (docs/RESULT-CARDS.md) -------------------------------------------------------
+
+    /** A device tool's card: an `app/card` record (within the size limits) the conversation attaches to call [callId]. */
+    suspend fun recordCard(sessionId: String, callId: String, tool: String, card: Card) {
+        val c = Cards.bounded(card) ?: return
+        appendLocal(sessionId, CARD_EVENT, buildJsonObject { put("callId", callId); put("tool", tool); put("card", Cards.encode(c)) })
+    }
+
+    /** Whether call [callId]'s change can still be put back from its card (the turn's window is checked on tap). */
+    fun canUndo(sessionId: String, callId: String) = undo.has(sessionId, callId)
+
+    /**
+     * 撤销 on a Change card (§3): restores what that call changed, without the model, while its turn's window is
+     * open and the value is still the one it left. Logs an `app/undo` record: the card shows 已撤销, the
+     * conversation a note, and the model hears of it with the next message ([CardNotes]).
+     */
+    suspend fun undoCard(sessionId: String, callId: String): UndoLedger.Outcome {
+        val live = flowOf(sessionId).value
+        if (live.running) return UndoLedger.Outcome.TooEarly
+        val turn = Projector.conversation(live.events, false).turns.lastOrNull { t -> t.blocks.any { it is Block.Tool && it.callId == callId } }
+            ?: return UndoLedger.Outcome.Gone
+        val outcome = undo.undo(sessionId, callId, turn.endTime)
+        if (outcome is UndoLedger.Outcome.Done) {
+            val e = outcome.entry
+            appendLocal(sessionId, UNDO_EVENT, buildJsonObject {
+                put("callId", callId); put("tool", e.tool)
+                put("text", context.getString(R.string.card_undone_notice, e.label, e.from))
+                put("note", "${e.tool}: ${e.label} was set back from ${e.to} to ${e.from}")
+            })
+        }
+        return outcome
+    }
+
+    /** Per-runtime set while this store stops a runtime itself; unrelated runtimes still handle losses (#51). */
+    private val stoppingRuntimes = ConcurrentHashMap.newKeySet<String>()
+    private fun runtimeKey(target: SdkEngine) = target.hostId ?: "__local__"
+    private val titleLock = Mutex()
 
     /** Stops every run (the SDK has no per-session cancel, so this stops the engine process). */
     suspend fun stop() = stopEngine()
@@ -549,6 +719,11 @@ class SessionStore @Inject constructor(
     suspend fun stop(sessionId: String) {
         val hostId = flowOf(sessionId).value.hostId
         if (hostId == null) stopEngine() else stopRuntime(remotes.engine(hostId))
+    }
+
+    /** Stops any active runs on remote [hostId] before editing/deleting that host entry (#51). */
+    suspend fun stopHost(hostId: String) {
+        remotes.existing(hostId)?.let { stopRuntime(it) }
     }
 
     /**
@@ -563,8 +738,9 @@ class SessionStore @Inject constructor(
 
     private suspend fun stopRuntime(target: SdkEngine) {
         val running = states.values.map { it.value }.filter { it.running && it.hostId == target.hostId }.map { it.sessionId }.toSet()
-        stopping = true
-        try { target.stop() } finally { stopping = false }
+        val key = runtimeKey(target)
+        stoppingRuntimes += key
+        try { target.stop() } finally { stoppingRuntimes -= key }
         cancelPending(target.hostId)
         running.forEach { id ->
             dao.setRunning(id, false)
@@ -602,8 +778,10 @@ class SessionStore @Inject constructor(
      * waiting for the first reply is dropped there too.
      */
     suspend fun renameByUser(sessionId: String, title: String) {
-        appendLocal(sessionId, USER_TITLE, buildJsonObject { put("title", title) })
-        rename(sessionId, title)
+        titleLock.withLock {
+            appendLocal(sessionId, USER_TITLE, buildJsonObject { put("title", title) })
+            rename(sessionId, title)
+        }
         if (flowOf(sessionId).value.hostId == null) engine.sdkIfReady()?.let { sdk ->
             runCatching { sdk.request("android/session/title", buildJsonObject { put("sessionId", sessionId); put("title", title) }) }
                 .onFailure { android.util.Log.i(TAG, "android/session/title: ${it.message}") }
@@ -611,8 +789,8 @@ class SessionStore @Inject constructor(
     }
 
     /** An engine `session/title` (dsh's fallback from the first words, then the model's title, #89): taken unless the user named the conversation. */
-    private suspend fun onEngineTitle(sessionId: String, title: String) {
-        if (flowOf(sessionId).value.events.any { it.type == USER_TITLE }) return
+    private suspend fun onEngineTitle(sessionId: String, title: String) = titleLock.withLock {
+        if (flowOf(sessionId).value.events.any { it.type == USER_TITLE }) return@withLock
         rename(sessionId, title)
     }
     suspend fun setPinned(sessionId: String, pinned: Boolean) = dao.setPinned(sessionId, pinned)
@@ -710,11 +888,13 @@ class SessionStore @Inject constructor(
 
     /**
      * The model [sessionId] runs its next prompt on (#53): its own, or the default. A model of its own that
-     * is no longer available (provider removed or disabled, model dropped) is replaced by the default, which
-     * the composer announced (ResolvedModel.fellBack).
+     * is no longer available (provider removed or disabled, model dropped, a plugin's route gone) is replaced
+     * by the default, which the composer announced (ResolvedModel.fellBack). The engine's directory decides
+     * about routes the app has no provider entry for, and says "unknown" (never "gone") until it answered.
      */
     private suspend fun runModel(sessionId: String): SessionModel {
-        val r = SessionModels.resolve(flowOf(sessionId).value.model, settings.current())
+        val st = settings.current()
+        val r = SessionModels.resolve(flowOf(sessionId).value.model, st, engine.catalog(st))
         if (r.fellBack) {
             android.util.Log.i(TAG, "session $sessionId: its model is gone; using the default ${r.selection}")
             setModel(sessionId, r.selection)
@@ -732,8 +912,9 @@ class SessionStore @Inject constructor(
         mutate(sessionId) { it.copy(model = m) }
         val live = flowOf(sessionId).value
         val sdk = engine.sdkIfReady()
+        val st = settings.current()
         if (sdk != null && live.hostId == null && live.running && !live.startingEngine && resumedIn[sessionId] == engine.generation &&
-            SessionModels.available(m, settings.current())) {
+            SessionModels.available(m, st, engine.catalog(st))) {
             runCatching { sendModel(sdk, sessionId, engine.sessionRoute(m)) }.onFailure { android.util.Log.w(TAG, "model switch of running $sessionId refused", it) }
         }
     }
@@ -762,14 +943,21 @@ class SessionStore @Inject constructor(
     }
 
     suspend fun delete(sessionId: String) {
-        dao.children(sessionId).forEach { dao.delete(it.id); dao.deleteEvents(it.id) }
-        dao.delete(sessionId); dao.deleteEvents(sessionId); states.remove(sessionId)
+        val descendants = mutableListOf<String>()
+        var level = listOf(sessionId)
+        repeat(8) {
+            level = level.flatMap { dao.children(it) }.map { it.id }.ifEmpty { return@repeat }
+            descendants += level
+        }
+        (descendants + sessionId).forEach { id ->
+            deletedIds += id
+            dao.delete(id); dao.deleteEvents(id); states.remove(id)
+            resumedIn.remove(id); logSeqs.forget(id)
+        }
         ShotStore.deleteSession(context, sessionId)
         _status.update { it - sessionId }
-        // The engine keeps the session's log: its id must not come back as a new conversation (#57).
-        deletedIds += sessionId
-        resumedIn.remove(sessionId); logSeqs.forget(sessionId)
         PanelSession.forget(context, sessionId)
+        updateWakeLock()
         _deleted.emit(sessionId)
     }
 
@@ -805,7 +993,7 @@ class SessionStore @Inject constructor(
     suspend fun fork(sessionId: String, nextMessageId: String?, show: (String) -> Unit): Boolean {
         val child = branch(sessionId, nextMessageId, ForkKind.Fork, show) ?: return false
         mutate(child) { it.idle() }
-        if (!hasRunning()) engine.scheduleIdleShutdown()
+        if (!hasRunning(null)) engine.scheduleIdleShutdown()
         return true
     }
 
@@ -843,8 +1031,9 @@ class SessionStore @Inject constructor(
                 throw e
             } catch (e: Exception) {
                 android.util.Log.w(TAG, "fork of $sessionId failed", e)
+                val stillViewingChild = isViewed(child)
                 discard(child)
-                show(sessionId)
+                if (stillViewingChild) show(sessionId)
                 toast(context.getString(R.string.fork_failed, (e as? NoCredentialsException)?.let { context.getString(R.string.err_no_key) } ?: e.message ?: e.javaClass.simpleName))
                 return null
             }
@@ -852,7 +1041,8 @@ class SessionStore @Inject constructor(
             closers.forEach { c ->
                 val type = c.s("type") ?: return@forEach
                 if (type in UNLOGGED) return@forEach
-                val e = LoggedEvent(++seq, type, c.l("time") ?: now, c.o("data") ?: JsonObject(emptyMap()))
+                seq = maxOf(c.l("seq") ?: (seq + 1L), seq + 1L)
+                val e = LoggedEvent(seq, type, c.l("time") ?: now, c.o("data") ?: JsonObject(emptyMap()))
                 dao.insertEvent(EventEntity(child, e.seq, e.type, e.data.toString(), e.time))
                 mutate(child) { s -> s.copy(events = s.events + e) }
             }
@@ -902,7 +1092,8 @@ class SessionStore @Inject constructor(
 
     /** A notification of [source]'s generation [gen] (the embedded engine, or a computer's dsh, #51). */
     suspend fun onNotification(method: String, params: JsonObject, gen: Int, source: SdkEngine = engine) {
-        if (method.startsWith("android.ext.")) { extensions.get().onNotification(method, params); return }
+        // Plugins, commands and panels are the phone engine's (a computer's dsh has no android-extensions row).
+        if (method.startsWith("android.ext.")) { if (source === engine) extensions.get().onNotification(method, params); return }
         if (method == "subagent.started") {
             val parent = params.s("parentSessionId") ?: return
             val child = params.s("childSessionId") ?: return
@@ -914,14 +1105,17 @@ class SessionStore @Inject constructor(
         }
         if (method == "user-question.cancelled") { params.s("requestId")?.let(::cancelQuestion); return }
         val sessionId = params.s("sessionId") ?: return
+        if (sessionId in deletedIds) return
         when (method) {
             "session.event" -> {
                 val event = params.o("event") ?: return
                 val type = event.s("type") ?: return
-                val seq = logSeq(sessionId, gen, event.l("seq") ?: return)
+                val engineSeq = event.l("seq") ?: return
+                val seq = logSeq(sessionId, gen, engineSeq)
                 val time = event.l("time") ?: System.currentTimeMillis()
                 if (type in UNLOGGED) return
-                val op = event["surfaceOp"]
+                // A replace names engine seqs: kept in log seqs, like the events it covers (LogSeqs).
+                val op = event["surfaceOp"].let { o -> if (o is JsonObject && seq != engineSeq) Surface.shifted(o, seq - engineSeq) else o }
                 val data = slim(type, event.o("data") ?: JsonObject(emptyMap())).let { d ->
                     // Keep a non-append surfaceOp (the pruner's `replace` of an old tool result): it is not a new result.
                     if (op == null || (op is JsonPrimitive && op.contentOrNull == "append")) d else JsonObject(d + (SURFACE_OP_KEY to op))
@@ -1228,7 +1422,7 @@ class SessionStore @Inject constructor(
      * breaker ([retryInMs] == null), leaves the visible engine_lost error with its 继续 button.
      */
     suspend fun onEngineLost(gen: Int, retryInMs: Long?, source: SdkEngine = engine) {
-        if (stopping) return
+        if (runtimeKey(source) in stoppingRuntimes) return
         val hostId = source.hostId
         val remote = hostId != null
         android.util.Log.w(TAG, "${if (remote) "remote $hostId" else "engine"} gen $gen lost; retry in $retryInMs ms")
@@ -1244,8 +1438,10 @@ class SessionStore @Inject constructor(
             if (dao.get(id)?.parentId == null) roots += id
             else mutate(id) { it.idle() }
         }
+        val resume = mutableListOf<String>()
         roots.forEach { id ->
             if (retryInMs != null && autoContinued.add(id)) {
+                resume += id
                 // Continues the same task: its queue stays and is sent after the continuation, as usual;
                 // steers the lost engine never ran join it (the resumed engine drops them).
                 mutate(id) { it.steersQueued().copy(running = true, startingEngine = true, runStartedAt = System.currentTimeMillis(), waitingForUnlock = false) }
@@ -1265,9 +1461,7 @@ class SessionStore @Inject constructor(
                 })
             }
         }
-        if (retryInMs == null) return
-        val resume = roots.filter { it in autoContinued }
-        if (resume.isEmpty()) return
+        if (resume.isEmpty() || retryInMs == null) return
         scope.launch {
             delay(retryInMs)
             // Skip sessions the user stopped during the backoff.

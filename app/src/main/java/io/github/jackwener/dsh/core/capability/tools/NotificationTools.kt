@@ -10,6 +10,9 @@ import android.service.notification.StatusBarNotification
 import androidx.core.app.NotificationCompat
 import dagger.hilt.android.qualifiers.ApplicationContext
 import io.github.jackwener.dsh.core.capability.CallContext
+import io.github.jackwener.dsh.core.capability.Card
+import io.github.jackwener.dsh.core.capability.CardAction
+import io.github.jackwener.dsh.R
 import io.github.jackwener.dsh.core.capability.InvalidArgsException
 import io.github.jackwener.dsh.core.capability.PermissionMissingException
 import io.github.jackwener.dsh.core.capability.Tool
@@ -67,6 +70,16 @@ class NotificationTools @Inject constructor(
             (if (!sbn.isClearable) "  (ongoing)" else "")
     }
 
+    private fun appLabel(pkg: String) = runCatching { context.packageManager.getApplicationLabel(context.packageManager.getApplicationInfo(pkg, 0)).toString() }.getOrDefault(pkg)
+
+    /** A notification as a card row: app · title, its text; tapping opens the app. */
+    private fun item(sbn: StatusBarNotification): Card.Item {
+        val e = sbn.notification.extras
+        val title = (e.getCharSequence(Notification.EXTRA_TITLE) ?: e.getCharSequence(Notification.EXTRA_CONVERSATION_TITLE))?.toString()
+        val text = (e.getCharSequence(Notification.EXTRA_BIG_TEXT) ?: e.getCharSequence(Notification.EXTRA_TEXT))?.toString()
+        return Card.Item(listOfNotNull(appLabel(sbn.packageName), title?.takeIf { it.isNotBlank() }).joinToString(" · "), text?.take(200), CardAction.Open("app:${sbn.packageName}"))
+    }
+
     /** PendingIntents of other apps that start activities need the sender's background-start privilege on Android 14+. */
     private fun send(pi: PendingIntent, fill: Intent? = null) =
         pi.send(context, 0, fill, null, null, null, ActivityStarts.sendOptions())
@@ -83,7 +96,8 @@ class NotificationTools @Inject constructor(
                 val fmt = SimpleDateFormat("MM-dd HH:mm", Locale.US)
                 val list = listener().activeNotifications.filter { it.packageName !in blocked && (pkg == null || it.packageName == pkg) }
                     .sortedByDescending { it.postTime }.take((args.int("limit") ?: 30).coerceIn(1, 100))
-                return ToolResult.text(list.joinToString("\n") { "${fmt.format(Date(it.postTime))} ${describe(it)}  key=${it.key}" }.ifEmpty { "No notifications." })
+                return ToolResult.text(list.joinToString("\n") { "${fmt.format(Date(it.postTime))} ${describe(it)}  key=${it.key}" }.ifEmpty { "No notifications." },
+                    list.takeIf { it.isNotEmpty() }?.let { l -> Card.Items(context.getString(R.string.card_notifications), l.map(::item)) })
             }
         },
         object : Tool("notification_dismiss", ToolGroup.Notifications, Risk.write, false, "Dismiss notifications by key (or all dismissable ones).", {
@@ -138,8 +152,10 @@ class NotificationTools @Inject constructor(
                 try { send(action.actionIntent, fill) } catch (e: PendingIntent.CanceledException) {
                     return ToolResult.error("failed", "The app withdrew the reply action (the conversation may have changed); call notification_list again.")
                 }
-                return ToolResult.text("Replied to ${sbn.packageName} (${sbn.notification.extras.getCharSequence(Notification.EXTRA_TITLE) ?: "conversation"}): \"${text.take(200)}\". " +
-                    "The app normally updates or clears the notification; check notification_list if delivery matters.")
+                val to = sbn.notification.extras.getCharSequence(Notification.EXTRA_TITLE)?.toString()
+                return ToolResult.text("Replied to ${sbn.packageName} (${to ?: "conversation"}): \"${text.take(200)}\". " +
+                    "The app normally updates or clears the notification; check notification_list if delivery matters.",
+                    Card.Message(to ?: appLabel(sbn.packageName), text, appLabel(sbn.packageName), "sent", listOf(CardAction.Open("app:${sbn.packageName}"))))
             }
         },
     )

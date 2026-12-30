@@ -61,7 +61,7 @@ class ReasoningTranslator internal constructor(
         var start = false
         _states.update { m ->
             val cur = m[key]
-            if (cur is State.Done || cur is State.Loading) m
+            if (cur is State.Done || cur is State.Loading) { start = false; m }
             else { start = true; bounded(m + (key to State.Loading)) }
         }
         if (!start) return
@@ -130,13 +130,25 @@ class ReasoningTranslator internal constructor(
             val dominant = dominantScript(text) ?: return false
             val ui = when (locale.language) {
                 "zh" -> UnicodeScript.HAN
-                "ja" -> return dominant != UnicodeScript.HAN && dominant != UnicodeScript.HIRAGANA && dominant != UnicodeScript.KATAKANA
+                // Pure HAN (Chinese reasoning) has no kana and still needs translation on a Japanese UI.
+                "ja" -> return !(dominant == UnicodeScript.HIRAGANA || dominant == UnicodeScript.KATAKANA || (dominant == UnicodeScript.HAN && hasKana(text)))
                 "ko" -> UnicodeScript.HANGUL
                 "ru", "uk", "be", "bg", "sr", "mk", "kk" -> UnicodeScript.CYRILLIC
                 "en" -> UnicodeScript.LATIN
                 else -> return true
             }
             return dominant != ui
+        }
+
+        private fun hasKana(text: String): Boolean {
+            var i = 0
+            while (i < text.length) {
+                val cp = text.codePointAt(i)
+                val s = UnicodeScript.of(cp)
+                if (s == UnicodeScript.HIRAGANA || s == UnicodeScript.KATAKANA) return true
+                i += Character.charCount(cp)
+            }
+            return false
         }
 
         internal fun dominantScript(text: String): UnicodeScript? {

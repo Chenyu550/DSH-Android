@@ -12,7 +12,7 @@ interface IShellService {
     byte[] captureDisplay(int displayId, int maxWidth) = 4;
     /** 1 when the latest frame is entirely black (protected window), 0 when not, -1 without a frame. */
     int frameBlank(int displayId) = 5;
-    /** Tasks on every display, most recent first, one "taskId\tdisplayId\tpackage\ttopActivity\tstandard\tvisible" line each; null when unavailable. */
+    /** Tasks on every display, most recent first, one "taskId\tdisplayId\tpackage\ttopActivity\tstandard\tvisible\twindowingMode" line each; null when unavailable. */
     String tasks() = 6;
     /** Moves a root task to another display (IActivityTaskManager.moveRootTaskToDisplay, `am display move-stack` as fallback). */
     boolean moveTask(int taskId, int displayId) = 7;

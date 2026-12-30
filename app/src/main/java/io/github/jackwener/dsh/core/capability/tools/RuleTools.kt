@@ -1,6 +1,10 @@
 package io.github.jackwener.dsh.core.capability.tools
 
 import io.github.jackwener.dsh.core.capability.CallContext
+import io.github.jackwener.dsh.core.capability.Card
+import io.github.jackwener.dsh.core.capability.CardAction
+import io.github.jackwener.dsh.R
+import io.github.jackwener.dsh.feature.automation.describeTrigger
 import io.github.jackwener.dsh.core.capability.InvalidArgsException
 import io.github.jackwener.dsh.core.capability.Tool
 import io.github.jackwener.dsh.core.capability.ToolResult
@@ -21,6 +25,7 @@ import javax.inject.Singleton
 
 @Singleton
 class RuleTools @Inject constructor(
+    @dagger.hilt.android.qualifiers.ApplicationContext private val context: android.content.Context,
     private val rules: RuleDao,
     private val hub: Provider<TriggerHub>,
 ) : ToolSet {
@@ -32,6 +37,9 @@ class RuleTools @Inject constructor(
             throw InvalidArgsException("Invalid rule (nothing was saved): " + e.problems.joinToString("; "))
         }
     }
+
+    private val zh get() = context.resources.configuration.locales[0].language == "zh"
+    private val automationPage = CardAction.Open("dsh:automation")
 
     private fun notes(spec: RuleSpec): String {
         val h = hub.get()
@@ -51,13 +59,22 @@ class RuleTools @Inject constructor(
                 if (call.unattended) throw InvalidArgsException("Automations cannot create automations")
                 val spec = parse(args["rule"])
                 val id = hub.get().create(spec)
-                return ToolResult.text("Automation #$id \"${spec.name}\" created and enabled. Allowed tools: ${spec.allowedTools}" + notes(spec))
+                return ToolResult.text("Automation #$id \"${spec.name}\" created and enabled. Allowed tools: ${spec.allowedTools}" + notes(spec),
+                    Card.Event(spec.name, time = describeTrigger(spec.trigger, zh), actions = listOf(automationPage)))
             }
         },
         object : Tool("rule_list", ToolGroup.Rules, Risk.read, false, "List automations with their specs and status.", {}) {
-            override suspend fun invoke(args: JsonObject, call: CallContext) = ToolResult.text(rules.all().joinToString("\n") {
-                "#${it.id} ${if (it.enabled) "on" else "off"} last=${it.lastFiredAt?.let { t -> java.util.Date(t) } ?: "-"} ${it.specJson}"
-            }.ifEmpty { "No automations." })
+            override suspend fun invoke(args: JsonObject, call: CallContext): ToolResult {
+                val all = rules.all()
+                val items = all.map { r ->
+                    val spec = runCatching { RpcJson.decodeFromString(RuleSpec.serializer(), r.specJson) }.getOrNull()
+                    Card.Item(spec?.name ?: "#${r.id}", listOfNotNull(spec?.let { describeTrigger(it.trigger, zh) }, context.getString(if (r.enabled) R.string.on else R.string.off))
+                        .joinToString(" · "), automationPage)
+                }
+                return ToolResult.text(all.joinToString("\n") {
+                    "#${it.id} ${if (it.enabled) "on" else "off"} last=${it.lastFiredAt?.let { t -> java.util.Date(t) } ?: "-"} ${it.specJson}"
+                }.ifEmpty { "No automations." }, items.takeIf { it.isNotEmpty() }?.let { Card.Items(context.getString(R.string.card_automations), it, actions = listOf(automationPage)) })
+            }
         },
         object : Tool("rule_update", ToolGroup.Rules, Risk.write, false, "Enable/disable an automation, or replace its whole spec (same RuleSpec format as rule_create).", {
             int("id", "Automation id", required = true); bool("enabled", "On/off"); obj("rule", "New RuleSpec (optional)")

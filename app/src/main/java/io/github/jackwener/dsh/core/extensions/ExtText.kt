@@ -36,6 +36,10 @@ object ExtText {
         "mcp-auth" -> R.string.err_mcp_auth
         "bad-input" -> R.string.ext_bad_input
         "mcp-json" -> R.string.ext_mcp_json_redirect
+        "panel-unknown-page" -> R.string.err_panel_unknown_page
+        "panel-unknown-node" -> R.string.err_panel_unknown_node
+        "panel-rate-limited" -> R.string.err_panel_rate_limited
+        "panel-failed", "panel-refused" -> R.string.err_panel_failed
         ExtCodes.UNSUPPORTED_ENGINE -> R.string.err_unsupported_engine
         ExtCodes.ENGINE_UNAVAILABLE -> R.string.err_engine_unavailable
         ExtCodes.BAD_RESULT -> R.string.err_bad_result

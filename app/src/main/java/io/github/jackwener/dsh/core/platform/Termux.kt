@@ -12,8 +12,8 @@ import dagger.hilt.android.qualifiers.ApplicationContext
 import io.github.jackwener.dsh.core.capability.PermissionMissingException
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.withTimeoutOrNull
+import java.security.SecureRandom
 import java.util.concurrent.ConcurrentHashMap
-import java.util.concurrent.atomic.AtomicInteger
 import javax.inject.Inject
 import javax.inject.Singleton
 
@@ -45,7 +45,7 @@ const val TERMUX_WHAT = "Termux RUN_COMMAND permission"
 @Singleton
 class TermuxBridge @Inject constructor(@ApplicationContext private val context: Context) {
     private val pending = ConcurrentHashMap<Int, CompletableDeferred<Bundle>>()
-    private val ids = AtomicInteger((System.currentTimeMillis() % 100_000).toInt())
+    private val rng = SecureRandom()
 
     val installed: Boolean get() = runCatching { context.packageManager.getPackageInfo(Termux.PACKAGE, 0); true }.getOrDefault(false)
     val permissionGranted: Boolean get() = context.checkSelfPermission(Termux.PERMISSION) == PackageManager.PERMISSION_GRANTED
@@ -58,15 +58,17 @@ class TermuxBridge @Inject constructor(@ApplicationContext private val context: 
     suspend fun run(command: String, cwd: String?, timeoutS: Int): TermuxResult {
         if (!installed) throw TermuxException("termux_unavailable", Termux.NOT_INSTALLED)
         if (!permissionGranted) throw TermuxPermissionException()
-        val id = ids.incrementAndGet()
+        val id = generateSequence { rng.nextInt() and 0x7fffffff }.first { it != 0 && !pending.containsKey(it) }
         val done = CompletableDeferred<Bundle>()
         pending[id] = done
+        var reply: PendingIntent? = null
         try {
-            val reply = PendingIntent.getBroadcast(context, id,
+            val pi = PendingIntent.getBroadcast(context, id,
                 Intent(context, TermuxResultReceiver::class.java).setAction(TermuxResultReceiver.ACTION).putExtra(TermuxResultReceiver.EXTRA_ID, id),
                 // Mutable: Termux fills in the result bundle. Explicit component, so this is allowed on 12+.
-                PendingIntent.FLAG_ONE_SHOT or PendingIntent.FLAG_MUTABLE)
-            val intent = Termux.runIntent(command, cwd, timeoutS).putExtra(Termux.EXTRA_PENDING_INTENT, reply)
+                PendingIntent.FLAG_ONE_SHOT or PendingIntent.FLAG_CANCEL_CURRENT or PendingIntent.FLAG_MUTABLE)
+            reply = pi
+            val intent = Termux.runIntent(command, cwd, timeoutS).putExtra(Termux.EXTRA_PENDING_INTENT, pi)
             // RunCommandService calls startForeground itself (Termux targets API 28, so no FGS-start limits apply to it).
             val started = try { context.startForegroundService(intent) } catch (e: SecurityException) {
                 // The permission was revoked between the check and the call, or Termux's manifest changed.
@@ -82,6 +84,7 @@ class TermuxBridge @Inject constructor(@ApplicationContext private val context: 
             return Termux.parseResult(bundle)
         } finally {
             pending.remove(id)
+            if (!done.isCompleted) runCatching { reply?.cancel() }
         }
     }
 
@@ -161,7 +164,7 @@ object Termux {
         return if (expanded.startsWith("/")) expanded else "$HOME/$expanded"
     }
 
-    fun arguments(command: String, timeoutS: Int): Array<String> = arrayOf("-k", "5", "${timeoutS}s", "$PREFIX/bin/bash", "-c", command)
+    fun arguments(command: String, timeoutS: Int): Array<String> = arrayOf("-k", "5", "${timeoutS}s", "$PREFIX/bin/bash", "-c", "--", command)
 
     /** Turns Termux's result bundle into a [TermuxResult], or throws for an error Termux reported itself. */
     fun parseResult(b: Bundle): TermuxResult {

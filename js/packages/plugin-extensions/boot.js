@@ -12,6 +12,7 @@ import { appendFileSync, existsSync, mkdirSync, readFileSync, readdirSync, renam
 import { homedir, tmpdir } from 'node:os'
 import { dirname, join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
+import { pruneSources, relocateSources } from './plugin-sources.js'
 
 /** The three bundles every android profile starts with; everything else is a third-party plugin. */
 export const BUILTIN_BUNDLES = Object.freeze(['@deepseek-ai/dsh-base', '@deepseek-ai/dsh-sdk-app', '@dsh-android/bundle-android'])
@@ -34,6 +35,8 @@ export function paths(env = process.env) {
     engineDir,
     android,
     profile: join(home, 'profiles', 'android'),
+    /** Tarballs of plugins installed from a file, folder, .zip or GitHub tree: pnpm reads them on every install (#106). */
+    sourceDir: join(home, 'plugin-sources'),
     state: join(android, 'extensions-state.json'),
     journal: join(android, 'boot-journal.json'),
     crash: join(android, 'last-crash.json'),
@@ -409,6 +412,13 @@ export function prepareBoot(env = process.env) {
     migrated = migrateAppLayer(p)
   } catch (error) {
     process.stderr.write(`[android-extensions] profile preparation failed: ${error?.message ?? error}\n`)
+  }
+  // Local plugin sources out of the cache before anything runs pnpm (#106).
+  try {
+    if (manifest !== undefined) for (const c of relocateSources(p.profile, p.sourceDir)) process.stderr.write(`[android-extensions] plugin source of ${c.name}: ${c.action}\n`)
+    pruneSources(p.sourceDir, [p.profile, p.mcpServers])
+  } catch (error) {
+    process.stderr.write(`[android-extensions] plugin sources: ${error?.message ?? error}\n`)
   }
 
   // 5. journal

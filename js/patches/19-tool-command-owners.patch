@@ -1,11 +1,10 @@
 --- a/@deepseek-ai/dsh-commands/lib/index.js
 +++ b/@deepseek-ai/dsh-commands/lib/index.js
-@@ -265,7 +265,39 @@
+@@ -265,7 +265,41 @@
  		*/
  		register(definition) {
  			const registered = normalizeDefinition(definition);
 -			return this.layers.effect(this.ctx, (layer) => layer.commands.insert(registered.definition.name, registered), { label: "commands.register()" });
-+			const dispose = this.layers.effect(this.ctx, (layer) => layer.commands.insert(registered.definition.name, registered), { label: "commands.register()" });
 +			// DSH-Android (js patch 19): remember which Loader entry registers each command.
 +			const name = registered.definition.name;
 +			let fiber = this.ctx?.fiber;
@@ -21,15 +20,18 @@
 +				if (parent === fiber) break;
 +				fiber = parent;
 +			}
-+			if (owner === void 0) return dispose;
-+			const owners = this.registrationOwners ??= /* @__PURE__ */ new Map();
-+			owners.set(name, [...owners.get(name) ?? [], owner]);
-+			return () => {
-+				const left = (owners.get(name) ?? []).filter((item) => item !== owner);
-+				if (left.length === 0) owners.delete(name);
-+				else owners.set(name, left);
-+				return dispose();
-+			};
++			return this.layers.effect(this.ctx, (layer) => {
++				const undo = layer.commands.insert(name, registered);
++				if (owner === void 0) return undo;
++				const owners = this.registrationOwners ??= /* @__PURE__ */ new Map();
++				owners.set(name, [...owners.get(name) ?? [], owner]);
++				return () => {
++					const left = (owners.get(name) ?? []).filter((item) => item !== owner);
++					if (left.length === 0) owners.delete(name);
++					else owners.set(name, left);
++					undo();
++				};
++			}, { label: "commands.register()" });
 +		}
 +		/**
 +		* DSH-Android (js patch 19): the Loader entry that registered the most recent live command named `name`.
@@ -69,7 +71,7 @@
  //#region lib/types/index.js
  /** Tool definitions and scoped dispatch to plugin-owned executors. @module */
  /** One scope's complete tool-registry contribution. */
-@@ -432,16 +451,47 @@
+@@ -432,16 +451,46 @@
  	*/
  	register(definition, options = {}) {
  		const name = definition.name;
@@ -83,23 +85,25 @@
  		if (timeoutMs !== void 0 && (!Number.isFinite(timeoutMs) || timeoutMs <= 0)) throw new TypeError(`tool "${name}" timeoutMs must be a positive finite number`);
  		if (name === "run_code") throw new Error(`tool name "${RUN_CODE_NAME}" is reserved for the PTC mode presentation transport and cannot be registered or shadowed`);
 -		return this.layers.effect(this.ctx, (layer) => layer.tools.insert(name, {
-+		const dispose = this.layers.effect(this.ctx, (layer) => layer.tools.insert(name, {
- 			definition,
- 			when: options.when
- 		}), { label: "tools.register()" });
-+		if (owner === void 0) return dispose;
-+		const owners = this.registrationOwners ??= /* @__PURE__ */ new Map();
-+		const record = {
-+			...owner,
-+			definition
-+		};
-+		owners.set(name, [...owners.get(name) ?? [], record]);
-+		return () => {
-+			const left = (owners.get(name) ?? []).filter((item) => item !== record);
-+			if (left.length === 0) owners.delete(name);
-+			else owners.set(name, left);
-+			return dispose();
-+		};
+-			definition,
+-			when: options.when
+-		}), { label: "tools.register()" });
++		return this.layers.effect(this.ctx, (layer) => {
++			const undo = layer.tools.insert(name, {
++				definition,
++				when: options.when
++			});
++			if (owner === void 0) return undo;
++			const owners = this.registrationOwners ??= /* @__PURE__ */ new Map();
++			const record = { ...owner };
++			owners.set(name, [...owners.get(name) ?? [], record]);
++			return () => {
++				const left = (owners.get(name) ?? []).filter((item) => item !== record);
++				if (left.length === 0) owners.delete(name);
++				else owners.set(name, left);
++				undo();
++			};
++		}, { label: "tools.register()" });
 +	}
 +	/**
 +	* DSH-Android (js patch 19): the Loader entry that registered the most recent live tool

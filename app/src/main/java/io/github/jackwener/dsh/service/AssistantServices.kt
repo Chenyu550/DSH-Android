@@ -57,20 +57,26 @@ class DshRecognitionService : android.speech.RecognitionService() {
     private val scope = MainScope()
     private var proxy: SpeechRecognizer? = null
     private var cloud: CloudSpeech.Session? = null
+    private var activeCallback: Callback? = null
 
     override fun onStartListening(intent: Intent?, listener: Callback?) {
         listener ?: return
         release()
+        activeCallback = listener
         val target = Recognizers.best(this)
         if (target != null) forward(target, intent, listener) else transcribe(listener)
     }
 
     override fun onStopListening(listener: Callback?) {
+        if (listener != null && activeCallback != null && listener !== activeCallback) return
         proxy?.stopListening()
         cloud?.stop()
     }
 
-    override fun onCancel(listener: Callback?) = release()
+    override fun onCancel(listener: Callback?) {
+        if (listener != null && activeCallback != null && listener !== activeCallback) return
+        release()
+    }
 
     override fun onDestroy() {
         release()
@@ -79,13 +85,14 @@ class DshRecognitionService : android.speech.RecognitionService() {
     }
 
     private fun release() {
+        activeCallback = null
         proxy?.let { r -> proxy = null; runCatching { r.cancel(); r.destroy() } }
         cloud?.let { c -> cloud = null; c.cancel() }
     }
 
     private fun forward(target: ComponentName, intent: Intent?, cb: Callback) {
         val r = runCatching { SpeechRecognizer.createSpeechRecognizer(this, target) }.getOrNull()
-            ?: return send { cb.error(SpeechRecognizer.ERROR_CLIENT) }
+            ?: return run { release(); send { cb.error(SpeechRecognizer.ERROR_CLIENT) } }
         proxy = r
         r.setRecognitionListener(object : RecognitionListener {
             private val current get() = proxy === r
@@ -95,11 +102,12 @@ class DshRecognitionService : android.speech.RecognitionService() {
             override fun onBufferReceived(buffer: ByteArray?) { if (current && buffer != null) send { cb.bufferReceived(buffer) } }
             override fun onEndOfSpeech() { if (current) send { cb.endOfSpeech() } }
             override fun onPartialResults(partialResults: Bundle?) { if (current) send { cb.partialResults(partialResults ?: Bundle()) } }
-            override fun onResults(results: Bundle?) { if (current) send { cb.results(results ?: Bundle()) } }
-            override fun onError(error: Int) { if (current) send { cb.error(error) } }
+            override fun onResults(results: Bundle?) { if (current) { release(); send { cb.results(results ?: Bundle()) } } }
+            override fun onError(error: Int) { if (current) { release(); send { cb.error(error) } } }
             override fun onEvent(eventType: Int, params: Bundle?) {}
         })
-        runCatching { r.startListening(intent ?: Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH)) }.onFailure { send { cb.error(SpeechRecognizer.ERROR_CLIENT) } }
+        runCatching { r.startListening(intent ?: Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH)) }
+            .onFailure { release(); send { cb.error(SpeechRecognizer.ERROR_CLIENT) } }
     }
 
     private fun transcribe(cb: Callback) {
@@ -110,9 +118,12 @@ class DshRecognitionService : android.speech.RecognitionService() {
             override fun onLevel(rmsDb: Float) { if (current) send { cb.rmsChanged(rmsDb) } }
             override fun onTranscribing() { if (current) send { cb.endOfSpeech() } }
             override fun onResult(text: String) {
-                if (current) send { cb.results(Bundle().apply { putStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION, arrayListOf(text)) }) }
+                if (current) {
+                    release()
+                    send { cb.results(Bundle().apply { putStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION, arrayListOf(text)) }) }
+                }
             }
-            override fun onError(error: VoiceError) { if (current) send { cb.error(codeOf(error)) } }
+            override fun onError(error: VoiceError) { if (current) { release(); send { cb.error(codeOf(error)) } } }
         })
         cloud = session
         session.start()

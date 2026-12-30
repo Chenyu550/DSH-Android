@@ -35,6 +35,7 @@ import { checkCommand, isReadOnlyCommand, refusalText } from './hardline.js'
 import { setupExperience } from './experience.js'
 import { setupContinuation } from './continuation.js'
 import { setupSessionModel } from './session-model.js'
+import { listEngineModels } from './engine-models.js'
 import { setupSessionFork } from './session-fork.js'
 import { setupObservations } from './observations.js'
 
@@ -245,7 +246,7 @@ Tool priority — always prefer the most direct, least fragile path:
 Each device tool's description ends with its policy line: risk read runs directly; write and sensitive (private data) may ask the user, depending on the permission mode; dangerous always asks. A tool marked "needs the phone unlocked" waits while the phone is locked (the user gets a notification) and returns waiting_for_user without acting if nobody unlocks it in time; tell the user when that happens instead of reporting the task as done.` : 'This conversation has no device tools: you cannot act on the phone here.'}
 
 Approvals and safety:
-- Read-only tools and read-only shell commands run directly${homeWrites ? ', and so do file writes inside your private home and temp folders (except in 仅可查看 mode)' : ''}. Other actions that change the phone ask the user, depending on the permission mode the user picked for this conversation; a read of private data (messages, contacts, notifications, clipboard, …) asks once per conversation.
+- Read-only tools and read-only shell commands run directly${homeWrites ? ', and so do file writes inside your private home and temp folders (except in 仅可查看 mode)' : ''}. Other actions that change the phone ask the user, depending on the permission mode the user picked for this conversation; a read of private data (messages, contacts, notifications, clipboard, …) runs directly, except in 仅可查看 mode.
 - If the user rejects a call, do not retry it — ask what they want instead. If a call is refused because the conversation is in 仅可查看 (read-only) mode, tell the user and ask them to switch the permission mode if they want the change made.
 - Before deleting, moving or overwriting files, state exactly which files and folders are affected (list them, or give the count and paths) and confirm the scope with the user unless they already named the exact items. Prefer the narrowest scope; never act on whole storage roots.
 - The app hard-blocks some shell commands, in bash, adb_shell and termux_run alike (wiping storage roots or system directories, formatting or writing block devices, reboot/shutdown, fork bombs, executing decoded payloads, uninstalling system packages, deleting system settings): such a call is refused before it runs and returns HARDLINE_BLOCKED. Never try to work around a block.
@@ -390,6 +391,8 @@ export function apply(ctx, config = {}) {
     }],
     // ── 7. reasoning levels per model route (the composer's 推理强度; #46) ──────
     ['android/models/reasoning', params => reasoningLevels(ctx.get('llm'), params?.models)],
+    // ── 7b. the engine's model directory (the app's picker; plugins register their own) ──
+    ['android/models/list', () => listEngineModels(ctx, message => log(ctx, 'warn', message))],
   ])
   ctx.on('sdk-extensions/resolve', method => methods.get(method))
   // ── 8. per-conversation model (#53) ─────────────────────────────────────────
@@ -473,10 +476,10 @@ export function apply(ctx, config = {}) {
       // The user turned on "ask before call" for this tool's plugin or MCP server.
       ask = { kind: 'ask', reason: `${exec.name}: ${argText(exec.arguments)}` }
     } else return decision
-    const sensitive = bridge()?.descriptorOf?.(exec.name)?.risk === 'sensitive'
-    // Reading the phone's own data (location, notifications, …) never asks in a conversation.
-    if (sensitive && !unattended) return { kind: 'allow' }
+    // 仅可查看 refuses everything that would ask, private-data reads included.
     if (preset === PRESETS.readOnly) return { kind: 'deny', reason: readOnlyRefusal(exec.name) }
+    // Otherwise reading the phone's own data (location, notifications, …) never asks in a conversation.
+    if (bridge()?.descriptorOf?.(exec.name)?.risk === 'sensitive' && !unattended) return { kind: 'allow' }
     return resolveAsk(exec, ask, { root, unattended, preset })
   }, { prepend: true })
   // Backstop: guards run after every pre-execute decision and cannot be overridden.

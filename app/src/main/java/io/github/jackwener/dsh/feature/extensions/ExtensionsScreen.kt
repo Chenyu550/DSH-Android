@@ -129,10 +129,10 @@ fun extensionsPageTitle(route: Route, vm: ExtensionsViewModel = hiltViewModel())
  * [toSection] returns to the tabs (the install sheet's MCP button).
  */
 @Composable
-fun ExtensionsSubPage(route: Route, onBack: () -> Unit, toSection: () -> Unit, onTop: Boolean, vm: ExtensionsViewModel = hiltViewModel()) {
+fun ExtensionsSubPage(route: Route, onBack: () -> Unit, toSection: () -> Unit, onTop: Boolean, open: (Route) -> Unit = {}, vm: ExtensionsViewModel = hiltViewModel()) {
     LaunchedEffect(Unit) { vm.openOnce() }
     when (route) {
-        is PluginRoute -> PluginDetailPage(vm, route.name, onBack = onBack)
+        is PluginRoute -> PluginDetailPage(vm, route.name, onBack = onBack, onOpenPanel = { open(io.github.jackwener.dsh.nav.PanelRoute(it)) })
         is MarketEntryRoute -> MarketEntryPage(vm, route.url, route.name, onInstalled = onBack)
         IndexesRoute -> IndexesPage(vm)
         is McpRoute -> McpEditorPage(vm, route.id, route.npm, onDone = onBack)

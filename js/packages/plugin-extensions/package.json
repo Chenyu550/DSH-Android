@@ -1,7 +1,7 @@
 {
   "name": "@dsh-android/plugin-extensions",
   "version": "0.1.0",
-  "description": "DSH-Android extensions: phone gate around dsh's plugin manager (pnpmfile, binary scan, service precheck), install sources, status, updates, config forms, skills and MCP servers as android/ext/* SDK methods; boot bookkeeping (crash attribution, safe mode) for the android entry.",
+  "description": "DSH-Android extensions: phone gate around dsh's plugin manager (pnpmfile, binary scan, service precheck), install sources, status, updates, config forms, skills, MCP servers and plugin panels as android/ext/* SDK methods; boot bookkeeping (crash attribution, safe mode) for the android entry.",
   "type": "module",
   "private": true,
   "license": "MIT",
@@ -12,6 +12,7 @@
     "boot.js",
     "errors.js",
     "sources.js",
+    "plugin-sources.js",
     "fetch-sources.js",
     "archive.js",
     "scan.js",
@@ -21,6 +22,7 @@
     "skills.js",
     "mcp.js",
     "rows.js",
+    "panel.js",
     "pnpmfile.cjs",
     "native-rules.json"
   ],
@@ -35,7 +37,8 @@
     "./mcp.js": "./mcp.js",
     "./skills.js": "./skills.js",
     "./pnpmfile.cjs": "./pnpmfile.cjs",
-    "./package.json": "./package.json"
+    "./package.json": "./package.json",
+    "./panel.js": "./panel.js"
   },
   "engines": {
     "dsh": "0.2.2-rc.5"

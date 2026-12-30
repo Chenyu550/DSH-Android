@@ -72,6 +72,7 @@ import androidx.compose.ui.unit.sp
 import io.github.jackwener.dsh.R
 import io.github.jackwener.dsh.core.data.Effort
 import io.github.jackwener.dsh.core.provider.DEEPSEEK_MODELS
+import io.github.jackwener.dsh.core.provider.EngineCatalog
 import io.github.jackwener.dsh.core.provider.ModelChoice
 import io.github.jackwener.dsh.core.provider.ModelSearch
 import io.github.jackwener.dsh.core.session.TodoDockMode
@@ -244,6 +245,14 @@ fun Composer(
     model: ModelChoice,
     /** Third-party providers; their enabled models are listed under the provider's name. */
     providers: List<ProviderConfig>,
+    /**
+     * Models the engine's own directory lists and the app has no provider entry for (a plugin's adapters,
+     * `android/models/list`): one read-only section each, after the app's providers. The app keeps no list of
+     * them — they are whatever the engine answers now.
+     */
+    engineProviders: List<EngineCatalog.EngineProvider> = emptyList(),
+    /** The model menu opened: ask the engine for its current directory (a plugin's catalog changes daily). */
+    onRefreshModels: () -> Unit = {},
     effort: Effort,
     /** (provider route id or "" for DeepSeek, model id). */
     onModel: (String, String) -> Unit,
@@ -281,6 +290,10 @@ fun Composer(
      * is the host's, so the chip only shows it; files on the phone cannot be referenced there (images are sent).
      */
     remoteLabel: String? = null,
+    /** Third-party plugins' "/" commands (#100): listed after the app's; picking one starts the line in the draft. */
+    pluginCommands: List<io.github.jackwener.dsh.core.extensions.PluginCommand> = emptyList(),
+    /** The "/" list opened: a plugin's commands come and go, so ask again. */
+    onSlash: () -> Unit = {},
 ) {
     val c = Dsh.colors
     val context = LocalContext.current
@@ -290,6 +303,8 @@ fun Composer(
     var modelOpen by remember { mutableStateOf(false) }
     var modelQuery by remember { mutableStateOf("") }
     androidx.compose.runtime.LaunchedEffect(modelOpen) { if (!modelOpen) modelQuery = "" }
+    // A plugin's catalog changes from day to day: the list is the engine's, fetched again each time it opens.
+    androidx.compose.runtime.LaunchedEffect(modelOpen) { if (modelOpen) onRefreshModels() }
     var modeOpen by remember { mutableStateOf(false) }
     var confirmFull by remember { mutableStateOf(false) }
     val settled = rememberSettled()
@@ -300,6 +315,7 @@ fun Composer(
     val noRecognizer = (voice?.state as? io.github.jackwener.dsh.feature.voice.VoiceState.Failed)?.error == io.github.jackwener.dsh.feature.voice.VoiceError.NoRecognizer
     androidx.compose.runtime.LaunchedEffect(noRecognizer) { if (noRecognizer) toKeyboard() }
     androidx.compose.runtime.LaunchedEffect(state.focusRequest) { if (state.focusRequest > 0) toKeyboard() }
+    androidx.compose.runtime.LaunchedEffect(state.editing) { if (state.editing != null) voice?.cancel() }
     androidx.compose.runtime.DisposableEffect(voice) { onDispose { voice?.cancel() } }
     // A preset change from elsewhere (session switch, approval) drops any half-finished choice.
     androidx.compose.runtime.LaunchedEffect(preset) { presetOpen = false; confirmFull = false }
@@ -316,7 +332,7 @@ fun Composer(
         // Not the result code: some camera apps report it wrongly; a written file is the photo.
         val f = photoPath?.let(::File)
         photoPath = null
-        if (f != null) scope.launch { if (f.length() > 0) addImages(context, state, listOf(Uri.fromFile(f))); f.delete() }
+        if (f != null) scope.launch { try { if (f.length() > 0) addImages(context, state, listOf(Uri.fromFile(f))) } finally { f.delete() } }
     }
 
     // The "+" menu and the "/" commands are the same list.
@@ -352,15 +368,24 @@ fun Composer(
     }
     // "/" + a word: the matching commands, listed in the card above the editor (#76). Not a popup: a popup
     // takes the keyboard's taps as taps outside it and closed (and cleared the "/") on the next key.
-    val slash = SlashCommands.query(state.text)?.let { q -> commands.filter { SlashCommands.matches(q, it.id, it.label) } }.orEmpty()
+    val slashQuery = if (state.editing != null) null else SlashCommands.query(state.text)
+    androidx.compose.runtime.LaunchedEffect(slashQuery != null) { if (slashQuery != null) onSlash() }
+    // A plugin's command runs once sent (with its input after it), so picking one writes "/name " (dismissing the "/" list).
+    val pluginEntries = pluginCommands.map { p ->
+        ComposerCommand(p.name, "/${p.name}", R.drawable.dsw_cordis_plugin_outline,
+            listOfNotNull(p.description.takeIf { it.isNotBlank() }, p.hint, stringResource(R.string.slash_plugin_command, p.plugin)).joinToString(" · ")) {
+            state.text = "/${p.name} "
+        }
+    }
+    val slash = slashQuery?.let { q -> (commands + pluginEntries).filter { SlashCommands.matches(q, it.id, it.label) } }.orEmpty()
 
     Column(
         modifier.fillMaxWidth().elevated(Radius.panel, c.borderL2, 8.dp).clip(Radius.panel).background(c.inputMajor).padding(top = 8.dp),
     ) {
         if (slash.isNotEmpty()) Column(Modifier.fillMaxWidth().heightIn(max = 220.dp).verticalScroll(rememberScrollState()).padding(horizontal = 6.dp, vertical = 2.dp)) {
-            slash.forEach { cmd -> MenuItem(cmd.label, { state.text = ""; cmd.run() }, cmd.icon, cmd.description) }
+            slash.forEach { cmd -> MenuItem(cmd.label, { voice?.cancel(); state.text = ""; cmd.run() }, cmd.icon, cmd.description) }
         }
-        state.editing?.let { e -> EditStrip(e, onCancel = { state.editing = null; state.text = "" }, onDropAttachments = { state.editing = e.copy(attachments = emptyList()) }) }
+        state.editing?.let { e -> EditStrip(e, onCancel = { state.clear() }, onDropAttachments = { state.editing = e.copy(attachments = emptyList()) }) }
         if (state.images.isNotEmpty() || state.files.isNotEmpty() || state.pending > 0) Row(Modifier.padding(horizontal = 10.dp, vertical = 2.dp).horizontalScroll(rememberScrollState()),
             horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
             val removeLabel = stringResource(R.string.remove_attachment)
@@ -391,7 +416,8 @@ fun Composer(
         if (modelNotice != null) Text(modelNotice, Modifier.padding(horizontal = 14.dp, vertical = 4.dp), style = DshType.xxs12, color = c.amber)
         // #39: a text-only model gets "[image omitted …]" instead of the picture; say so before it is sent.
         if ((state.images.isNotEmpty() || state.pending > 0) && !model.acceptsImages) Text(
-            stringResource(if (model.isDeepSeek) R.string.images_text_only_deepseek else R.string.images_text_only, modelLabel(model.model)),
+            stringResource(if (model.isDeepSeek) R.string.images_text_only_deepseek else R.string.images_text_only,
+                if (model.isDeepSeek) modelLabel(model.model) else model.label),
             Modifier.padding(horizontal = 14.dp, vertical = 4.dp), style = DshType.xxs12, color = c.amber)
         BasicTextField(
             state.editor,
@@ -453,11 +479,13 @@ fun Composer(
                 val reasoningMenu = if (model.isDeepSeek) null else ReasoningLevels.menu(reasoning, reasoningChoice, defaultLabel)
                 val effortLabel = if (model.isDeepSeek) effort.label
                     else reasoning?.let { r -> r.level(ReasoningLevels.effective(r, reasoningChoice) ?: r.default)?.name }.orEmpty()
-                val modelDesc = stringResource(R.string.model_chip_desc, modelLabel(model.model), effortLabel)
+                // A DeepSeek model shows its dsh name; anything else the name the engine or the provider gives it.
+                val chipLabel = if (model.isDeepSeek) modelLabel(model.model) else model.label
+                val modelDesc = stringResource(R.string.model_chip_desc, chipLabel, effortLabel)
                 Row(Modifier.heightIn(min = 28.dp).widthIn(max = 200.dp).clip(Radius.sm).pressable({ if (settled()) modelOpen = true }, Radius.sm)
                     .semantics(mergeDescendants = true) { contentDescription = modelDesc }.padding(start = 6.dp, end = 2.dp),
                     verticalAlignment = Alignment.CenterVertically) {
-                    Text(modelLabel(model.model).removePrefix("DeepSeek-"), Modifier.weight(1f, fill = false), style = DshType.xs13m, color = c.labelSecondary, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    Text(chipLabel.removePrefix("DeepSeek-"), Modifier.weight(1f, fill = false), style = DshType.xs13m, color = c.labelSecondary, maxLines = 1, overflow = TextOverflow.Ellipsis)
                     if (effortLabel.isNotEmpty()) {
                         Spacer(Modifier.width(4.dp))
                         Text(effortLabel, style = DshType.xs13m, color = c.labelCaption, maxLines = 1)
@@ -467,20 +495,35 @@ fun Composer(
                 DMenu(modelOpen, { modelOpen = false }) {
                     val listed = providers.filter { it.enabled && it.models.isNotEmpty() }
                     // A long list (many third-party models) gets a search field: model id, display name or provider.
-                    val searchable = ModelSearch.shown(Models.size + listed.sumOf { it.models.size })
+                    val searchable = ModelSearch.shown(Models.size + listed.sumOf { it.models.size } + engineProviders.sumOf { it.models.size })
                     if (searchable) DInput(modelQuery, { modelQuery = it }, Modifier.padding(horizontal = 8.dp, vertical = 4.dp).width(232.dp),
                         placeholder = stringResource(R.string.search_models), minHeight = 34.dp)
                     val q = if (searchable) modelQuery else ""
                     val deepseek = Models.filter { (id, label) -> ModelSearch.matches(q, id, label, "DeepSeek") }
                     val shown = listed.map { p -> p to p.models.filter { m -> ModelSearch.matches(q, m, p.name) } }.filter { it.second.isNotEmpty() }
+                    // The engine's directory (a plugin's adapters), after the app's own providers: never hand-maintained
+                    // here, and one of these is selected when the conversation runs on a model only the engine lists.
+                    val fromEngine = engineProviders.map { p -> p to p.models.filter { m -> ModelSearch.matches(q, m.id, m.label, p.label) } }
+                        .filter { it.second.isNotEmpty() }
                     if (deepseek.isNotEmpty()) MenuSectionTitle("DeepSeek")
                     deepseek.forEach { (id, label) -> MenuItem(label, { modelOpen = false; onModel("", id) }, R.drawable.dsw_data_outline, selected = model.isDeepSeek && id == model.model) }
+                    var any = deepseek.isNotEmpty()
                     shown.forEachIndexed { i, (p, models) ->
-                        if (deepseek.isNotEmpty() || i > 0) MenuDivider()
+                        if (any || i > 0) MenuDivider()
                         MenuSectionTitle(p.name)
                         models.forEach { m -> MenuItem(m, { modelOpen = false; onModel(p.id, m) }, R.drawable.dsw_data_outline, selected = model.provider?.id == p.id && model.model == m) }
+                        any = true
                     }
-                    if (deepseek.isEmpty() && shown.isEmpty()) MenuItem(stringResource(R.string.search_models_none), {}, enabled = false)
+                    fromEngine.forEachIndexed { i, (p, models) ->
+                        if (any || i > 0) MenuDivider()
+                        MenuSectionTitle(p.label)
+                        models.forEach { m ->
+                            MenuItem(m.label, { modelOpen = false; onModel(p.id, m.id) }, R.drawable.dsw_data_outline, m.description,
+                                selected = model.engine?.id == p.id && model.model == m.id)
+                        }
+                        any = true
+                    }
+                    if (!any) MenuItem(stringResource(R.string.search_models_none), {}, enabled = false)
                     if (model.isDeepSeek) {
                         MenuDivider()
                         MenuSectionTitle(stringResource(R.string.effort))
@@ -620,9 +663,13 @@ fun ContextRing(tokens: Long, window: Long, source: io.github.jackwener.dsh.core
     }
 }
 
-/** Queue dock (dsh QueueDock): tucked above the composer; edit pulls a message back into the draft. */
+/**
+ * Queue dock (dsh QueueDock): tucked above the composer; edit pulls a message back into the draft.
+ * [promoteOnly]: the turn cannot be steered (a computer's dsh, #51), so 立即发送 moves a message to the
+ * front instead, and the first one has nothing to do.
+ */
 @Composable
-fun QueueDock(queue: List<QueuedMessage>, onEdit: (QueuedMessage) -> Unit, onDelete: (QueuedMessage) -> Unit, onSendNow: (QueuedMessage) -> Unit) {
+fun QueueDock(queue: List<QueuedMessage>, onEdit: (QueuedMessage) -> Unit, onDelete: (QueuedMessage) -> Unit, onSendNow: (QueuedMessage) -> Unit, promoteOnly: Boolean = false) {
     if (queue.isEmpty()) return
     val c = Dsh.colors
     var open by remember { mutableStateOf(queue.size == 1) }
@@ -634,13 +681,15 @@ fun QueueDock(queue: List<QueuedMessage>, onEdit: (QueuedMessage) -> Unit, onDel
             Text(stringResource(R.string.queued_n, queue.size), Modifier.weight(1f), style = DshType.xs13m, color = c.labelSecondary)
             Chevron(open = open)
         }
-        if (open || queue.size == 1) queue.forEach { q ->
+        if (open || queue.size == 1) queue.forEachIndexed { i, q ->
             Row(Modifier.fillMaxWidth().heightIn(min = 36.dp).padding(start = 12.dp, end = 4.dp), verticalAlignment = Alignment.CenterVertically) {
                 if (queue.size == 1) { DIcon(R.drawable.dsw_queue_outline, size = 14.dp, tint = c.labelTertiary); Spacer(Modifier.width(6.dp)) }
                 Text(q.text, Modifier.weight(1f), style = DshType.xs13, color = c.labelSecondary, maxLines = 1, overflow = TextOverflow.Ellipsis)
                 IconBtn(R.drawable.dsw_edit_outline, { onEdit(q) }, size = 40.dp, iconSize = 14.dp, contentDescription = stringResource(R.string.queue_edit))
                 IconBtn(R.drawable.dsw_trash_outline, { onDelete(q) }, size = 40.dp, iconSize = 14.dp, contentDescription = stringResource(R.string.queue_delete))
-                IconBtn(R.drawable.dsw_paper_plane_outline, { onSendNow(q) }, size = 40.dp, iconSize = 14.dp, contentDescription = stringResource(R.string.queue_steer))
+                if (!promoteOnly) IconBtn(R.drawable.dsw_paper_plane_outline, { onSendNow(q) }, size = 40.dp, iconSize = 14.dp, contentDescription = stringResource(R.string.queue_steer))
+                else if (i > 0) IconBtn(R.drawable.dsw_chevron_up_outline, { onSendNow(q) }, size = 40.dp, iconSize = 14.dp, contentDescription = stringResource(R.string.queue_to_front))
+                else Spacer(Modifier.width(40.dp))
             }
         }
     }
@@ -692,20 +741,29 @@ suspend fun addImages(context: Context, state: ComposerState, uris: List<Uri>) {
     val room = MAX_IMAGES - state.images.size - state.pending
     if (uris.size > room) android.widget.Toast.makeText(context, context.getString(R.string.images_limit, MAX_IMAGES), android.widget.Toast.LENGTH_SHORT).show()
     val take = uris.take(room.coerceAtLeast(0))
-    state.pending += take.size
-    take.forEach { u ->
-        val img = loadImage(context, u)
-        state.pending -= 1
-        if (img != null) state.images += img
-        else android.widget.Toast.makeText(context, R.string.file_import_failed, android.widget.Toast.LENGTH_SHORT).show()
+    var remaining = take.size
+    state.pending += remaining
+    try {
+        take.forEach { u ->
+            val img = loadImage(context, u)
+            state.pending = (state.pending - 1).coerceAtLeast(0)
+            remaining -= 1
+            if (img != null) state.images += img
+            else android.widget.Toast.makeText(context, R.string.file_import_failed, android.widget.Toast.LENGTH_SHORT).show()
+        }
+    } finally {
+        if (remaining > 0) state.pending = (state.pending - remaining).coerceAtLeast(0)
     }
 }
 
 /** Copies a picked/shared document into the agent's home and adds it as a file chip. */
 suspend fun addFile(context: Context, state: ComposerState, uri: Uri) {
     state.pending += 1
-    val f = withContext(Dispatchers.IO) { importFile(context, uri) }
-    state.pending -= 1
+    val f = try {
+        withContext(Dispatchers.IO) { importFile(context, uri) }
+    } finally {
+        state.pending = (state.pending - 1).coerceAtLeast(0)
+    }
     if (f != null) state.files += f
     else android.widget.Toast.makeText(context, R.string.file_import_failed, android.widget.Toast.LENGTH_SHORT).show()
 }
@@ -714,11 +772,14 @@ private suspend fun loadImage(context: Context, uri: Uri): ImageAttachment? = wi
     runCatching {
         val opts = BitmapFactory.Options().apply { inJustDecodeBounds = true }
         context.contentResolver.openInputStream(uri)?.use { BitmapFactory.decodeStream(it, null, opts) }
+        if (opts.outWidth <= 0 || opts.outHeight <= 0) return@runCatching null
         var sample = 1
         while (maxOf(opts.outWidth, opts.outHeight) / sample > 1600) sample *= 2
         val bmp = context.contentResolver.openInputStream(uri)?.use { BitmapFactory.decodeStream(it, null, BitmapFactory.Options().apply { inSampleSize = sample }) } ?: return@runCatching null
         val orientation = context.contentResolver.openInputStream(uri)?.use { runCatching { ExifInterface(it).getAttributeInt(ExifInterface.TAG_ORIENTATION, ExifInterface.ORIENTATION_NORMAL) }.getOrNull() }
-        encodeImage(upright(bmp, orientation ?: ExifInterface.ORIENTATION_NORMAL))
+        val oriented = upright(bmp, orientation ?: ExifInterface.ORIENTATION_NORMAL)
+        if (oriented !== bmp) bmp.recycle()
+        try { encodeImage(oriented) } finally { oriented.recycle() }
     }.getOrNull()
 }
 
@@ -755,13 +816,17 @@ private fun encodeImage(bmp: Bitmap): ImageAttachment {
 suspend fun addBitmap(state: ComposerState, bmp: Bitmap) {
     if (state.images.size + state.pending >= MAX_IMAGES) return
     state.pending += 1
-    val img = withContext(Dispatchers.Default) {
-        runCatching {
-            val scale = 1600f / maxOf(bmp.width, bmp.height)
-            encodeImage(if (scale < 1f) Bitmap.createScaledBitmap(bmp, (bmp.width * scale).toInt(), (bmp.height * scale).toInt(), true) else bmp)
-        }.getOrNull()
+    val img = try {
+        withContext(Dispatchers.Default) {
+            runCatching {
+                val scale = 1600f / maxOf(bmp.width, bmp.height)
+                val scaled = if (scale < 1f) Bitmap.createScaledBitmap(bmp, (bmp.width * scale).toInt(), (bmp.height * scale).toInt(), true) else bmp
+                try { encodeImage(scaled) } finally { if (scaled !== bmp) scaled.recycle() }
+            }.getOrNull()
+        }
+    } finally {
+        state.pending = (state.pending - 1).coerceAtLeast(0)
     }
-    state.pending -= 1
     if (img != null) state.images += img
 }
 

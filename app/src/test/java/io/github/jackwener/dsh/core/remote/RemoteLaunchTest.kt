@@ -18,7 +18,12 @@ class RemoteLaunchTest {
     }
 
     @Test fun `preamble is NAME=value lines ending with an empty line, launcher variables first`() {
-        val p = RemoteLaunch.preamble("h1", " ~/proj ", "dsh", listOf("DEEPSEEK_API_KEY" to "sk-1", "FOO" to "a b"))
+        val p = RemoteLaunch.preamble("h1", " ~/proj ", "dsh", listOf(
+            "DSH_REMOTE_CMD" to "evil",
+            "IFS" to "/",
+            "DEEPSEEK_API_KEY" to "sk-1",
+            "FOO" to "a b",
+        ))
         assertEquals("DSH_REMOTE_ID=h1\nDSH_REMOTE_WORKDIR=~/proj\nDSH_REMOTE_CMD=dsh\nDEEPSEEK_API_KEY=sk-1\nFOO=a b\n\n", p)
     }
 
@@ -51,7 +56,11 @@ class RemoteLaunchTest {
         assertTrue(RemoteAddress.valid("192.168.1.10"))
         assertTrue(RemoteAddress.valid("home.example.com"))
         assertTrue(RemoteAddress.valid("[fe80::1%wlan0]"))
+        assertTrue(RemoteAddress.valid("[fe80::1%rmnet_data0]"))
         assertTrue(RemoteAddress.valid("2001:db8::1"))
+        assertFalse(RemoteAddress.valid("192.168.1.10:22"))
+        assertFalse(RemoteAddress.valid("[2001:db8::1"))
+        assertFalse(RemoteAddress.valid("2001:db8::1]"))
         assertFalse(RemoteAddress.valid("ssh://host"))
         assertFalse(RemoteAddress.valid("a b"))
         assertFalse(RemoteAddress.valid(""))

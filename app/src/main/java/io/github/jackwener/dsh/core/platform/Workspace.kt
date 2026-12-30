@@ -28,10 +28,11 @@ object Workspace {
 
     /** The file of [docId] under [home], or null when it names nothing inside home. */
     fun fileOf(home: File, docId: String): File? {
-        if (docId != ROOT_ID && !docId.startsWith("$ROOT_ID/")) return null
-        val rel = docId.removePrefix(ROOT_ID).trimStart('/')
-        if (rel.split('/').any { it == ".." }) return null
-        val file = if (rel.isEmpty()) home else File(home, rel)
+        if (docId == ROOT_ID) return home.takeIf { inside(home, it) }
+        if (!docId.startsWith("$ROOT_ID/")) return null
+        val rel = docId.removePrefix("$ROOT_ID/")
+        if (rel.isEmpty() || rel.split('/').any { it.isEmpty() || it == "." || it == ".." }) return null
+        val file = File(home, rel)
         return file.takeIf { inside(home, it) }
     }
 
@@ -40,7 +41,11 @@ object Workspace {
         if (!inside(home, file)) return null
         val base = home.absoluteFile.normalize().path
         val path = file.absoluteFile.normalize().path
-        return if (path == base) ROOT_ID else "$ROOT_ID/" + path.removePrefix("$base/")
+        if (path == base) return ROOT_ID
+        if (path.startsWith("$base/")) return "$ROOT_ID/" + path.removePrefix("$base/")
+        val cBase = runCatching { home.canonicalPath }.getOrNull() ?: return null
+        val cPath = runCatching { file.canonicalPath }.getOrNull() ?: return null
+        return if (cPath == cBase) ROOT_ID else "$ROOT_ID/" + cPath.removePrefix("$cBase/")
     }
 
     /** [file] is [home] or below it, also after resolving symlinks. */

@@ -6,7 +6,7 @@ import io.github.jackwener.dsh.core.provider.ModelPrice
 /** The route and model one request went to, as dsh logged it (`assistant/message` `message.source`). */
 data class ModelRef(val provider: String, val model: String) {
     /** `deepseek-official` / `deepseek-account`: priced by model id, whichever credential ran it. */
-    val isDeepSeek: Boolean get() = provider.startsWith("deepseek-")
+    val isDeepSeek: Boolean get() = provider in io.github.jackwener.dsh.core.engine.EngineManager.DEEPSEEK_ROUTES
 }
 
 /** One model's share of a conversation: summed tokens over [requests] model requests. [ref] null = not known. */
@@ -49,7 +49,10 @@ object UsageMeter {
                         slot = if (turn != null && step != null) Triple(turn, step, out.lastIndex) else null
                     }
                 }
-                "compaction/summary" -> Usage.of(d.o("usage"))?.takeIf { !it.isEmpty }?.let { out += Sample(null, it); slot = null }
+                "compaction/summary" -> Usage.of(d.o("usage"))?.takeIf { !it.isEmpty }?.let {
+                    val ref = d.s("provider")?.let { p -> ModelRef(p, d.s("model").orEmpty()) }
+                    out += Sample(ref, it); slot = null
+                }
             }
         }
         // A request that names no model (a failed attempt, a compaction) ran on the model of the next one that does, else the last.

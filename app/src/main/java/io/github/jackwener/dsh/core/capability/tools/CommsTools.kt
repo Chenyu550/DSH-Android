@@ -13,6 +13,9 @@ import android.telephony.SmsManager
 import dagger.hilt.android.qualifiers.ApplicationContext
 import io.github.jackwener.dsh.core.capability.ActivityLauncher
 import io.github.jackwener.dsh.core.capability.CallContext
+import io.github.jackwener.dsh.core.capability.Card
+import io.github.jackwener.dsh.core.capability.CardAction
+import io.github.jackwener.dsh.R
 import io.github.jackwener.dsh.core.capability.InvalidArgsException
 import io.github.jackwener.dsh.core.capability.PermissionMissingException
 import io.github.jackwener.dsh.core.capability.Tool
@@ -45,6 +48,9 @@ class CommsTools @Inject constructor(
         /** The MIME type calendar apps declare for their new-event page. */
         const val EVENT_TYPE = "vnd.android.cursor.dir/event"
     }
+
+    private fun str(id: Int, vararg a: Any) = context.getString(id, *a)
+    private val messagesApp = CardAction.Open("category:" + android.content.Intent.CATEGORY_APP_MESSAGING)
 
     private fun need(permission: String, label: String) {
         if (context.checkSelfPermission(permission) != PackageManager.PERMISSION_GRANTED) throw PermissionMissingException(label)
@@ -79,12 +85,15 @@ class CommsTools @Inject constructor(
             override suspend fun invoke(args: JsonObject, call: CallContext): ToolResult {
                 need(Manifest.permission.READ_CONTACTS, "Contacts")
                 val query = args.reqStr("query")
-                val rows = mutableListOf<String>()
+                val found = mutableListOf<Pair<String, String>>()
                 // The filter URI matches names and numbers regardless of formatting ("138 0013 8000" vs "13800138000").
                 val uri = android.net.Uri.withAppendedPath(ContactsContract.CommonDataKinds.Phone.CONTENT_FILTER_URI, android.net.Uri.encode(query))
                 cr.query(uri, arrayOf(ContactsContract.CommonDataKinds.Phone.DISPLAY_NAME, ContactsContract.CommonDataKinds.Phone.NUMBER),
-                    null, null, null)?.use { c -> while (c.moveToNext() && rows.size < 50) rows += "${c.getString(0)}: ${c.getString(1)}" }
-                return ToolResult.text(rows.distinct().joinToString("\n").ifEmpty { "No contacts found." })
+                    null, null, null)?.use { c -> while (c.moveToNext() && found.size < 50) found += (c.getString(0) ?: "") to (c.getString(1) ?: "") }
+                val rows = found.distinct()
+                val card = rows.takeIf { it.isNotEmpty() }?.let { r -> Card.Items(str(R.string.card_contacts, query),
+                    r.map { (n, num) -> Card.Item(n, num, CardAction.Open("tel:$num")) }, actions = listOf(CardAction.Copy(r.joinToString("\n") { "${it.first}: ${it.second}" }))) }
+                return ToolResult.text(rows.joinToString("\n") { "${it.first}: ${it.second}" }.ifEmpty { "No contacts found." }, card)
             }
         },
         object : Tool("sms_read", ToolGroup.Comms, Risk.sensitive, false, "Read recent SMS (inbox and sent), optionally filtered by sender/number or text.", {
@@ -94,6 +103,7 @@ class CommsTools @Inject constructor(
                 need(Manifest.permission.READ_SMS, "SMS")
                 val q = args.str("query")
                 val rows = mutableListOf<String>()
+                val items = mutableListOf<Card.Item>()
                 cr.query(Telephony.Sms.CONTENT_URI, arrayOf(Telephony.Sms.ADDRESS, Telephony.Sms.BODY, Telephony.Sms.DATE, Telephony.Sms.TYPE),
                     q?.let { "${Telephony.Sms.ADDRESS} LIKE ? OR ${Telephony.Sms.BODY} LIKE ?" }, q?.let { arrayOf("%$it%", "%$it%") },
                     "${Telephony.Sms.DATE} DESC")?.use { c ->
@@ -105,24 +115,32 @@ class CommsTools @Inject constructor(
                             Telephony.Sms.MESSAGE_TYPE_FAILED -> "(failed) →"; else -> "?"
                         }
                         rows += "${fmt.format(Date(c.getLong(2)))} $dir ${c.getString(0)}: ${c.getString(1)}"
+                        items += Card.Item("$dir ${c.getString(0) ?: ""}".trim(), "${fmt.format(Date(c.getLong(2)))} · ${c.getString(1) ?: ""}", CardAction.Open("sms:${c.getString(0) ?: ""}"))
                     }
                 }
-                return ToolResult.text(rows.joinToString("\n").ifEmpty { "No messages." })
+                return ToolResult.text(rows.joinToString("\n").ifEmpty { "No messages." },
+                    items.takeIf { it.isNotEmpty() }?.let { Card.Items(str(R.string.card_sms), it, actions = listOf(messagesApp)) })
             }
         },
         object : Tool("call_log_read", ToolGroup.Comms, Risk.sensitive, false, "Recent calls.", { int("limit", "Default 20") }) {
             override suspend fun invoke(args: JsonObject, call: CallContext): ToolResult {
                 need(Manifest.permission.READ_CALL_LOG, "Call log")
                 val rows = mutableListOf<String>()
+                val items = mutableListOf<Card.Item>()
                 cr.query(CallLog.Calls.CONTENT_URI, arrayOf(CallLog.Calls.CACHED_NAME, CallLog.Calls.NUMBER, CallLog.Calls.DATE, CallLog.Calls.TYPE, CallLog.Calls.DURATION),
                     null, null, "${CallLog.Calls.DATE} DESC")?.use { c ->
                     val limit = args.int("limit") ?: 20
                     while (c.moveToNext() && rows.size < limit) {
                         val type = when (c.getInt(3)) { CallLog.Calls.INCOMING_TYPE -> "in"; CallLog.Calls.OUTGOING_TYPE -> "out"; CallLog.Calls.MISSED_TYPE -> "missed"; else -> "other" }
                         rows += "${fmt.format(Date(c.getLong(2)))} $type ${c.getString(0) ?: ""} ${c.getString(1)} ${c.getLong(4)}s"
+                        val kind = str(when (c.getInt(3)) { CallLog.Calls.INCOMING_TYPE -> R.string.card_call_in; CallLog.Calls.OUTGOING_TYPE -> R.string.card_call_out
+                            CallLog.Calls.MISSED_TYPE -> R.string.card_call_missed; else -> R.string.card_call_other })
+                        items += Card.Item(c.getString(0)?.takeIf { it.isNotBlank() } ?: c.getString(1) ?: "", "$kind · ${fmt.format(Date(c.getLong(2)))} · ${c.getLong(4)}s",
+                            CardAction.Open("tel:${c.getString(1) ?: ""}"))
                     }
                 }
-                return ToolResult.text(rows.joinToString("\n").ifEmpty { "No calls." })
+                return ToolResult.text(rows.joinToString("\n").ifEmpty { "No calls." },
+                    items.takeIf { it.isNotEmpty() }?.let { Card.Items(str(R.string.card_call_log), it, actions = listOf(CardAction.Open("content://call_log/calls"))) })
             }
         },
         object : Tool("calendar_read", ToolGroup.Comms, Risk.sensitive, false,
@@ -136,11 +154,18 @@ class CommsTools @Inject constructor(
                 val to = time(args, "to", "toMs") ?: (from + 7 * 86_400_000L)
                 val uri = CalendarContract.Instances.CONTENT_URI.buildUpon().appendPath(from.toString()).appendPath(to.toString()).build()
                 val rows = mutableListOf<String>()
+                val items = mutableListOf<Card.Item>()
                 cr.query(uri, arrayOf(CalendarContract.Instances.TITLE, CalendarContract.Instances.BEGIN, CalendarContract.Instances.END, CalendarContract.Instances.EVENT_LOCATION),
                     null, null, CalendarContract.Instances.BEGIN)?.use { c ->
-                    while (c.moveToNext() && rows.size < 100) rows += "${fmt.format(Date(c.getLong(1)))}–${fmt.format(Date(c.getLong(2)))} ${c.getString(0)} ${c.getString(3) ?: ""}"
+                    while (c.moveToNext() && rows.size < 100) {
+                        rows += "${fmt.format(Date(c.getLong(1)))}–${fmt.format(Date(c.getLong(2)))} ${c.getString(0)} ${c.getString(3) ?: ""}"
+                        items += Card.Item(c.getString(0) ?: "", listOfNotNull("${fmt.format(Date(c.getLong(1)))}–${fmt.format(Date(c.getLong(2))).substringAfter(' ')}",
+                            c.getString(3)?.takeIf { it.isNotBlank() }).joinToString(" · "), CardAction.Open("content://com.android.calendar/time/${c.getLong(1)}"))
+                    }
                 }
-                return ToolResult.text(rows.joinToString("\n").ifEmpty { "No events." })
+                val card = items.takeIf { it.isNotEmpty() }?.let { Card.Items(str(R.string.card_calendar), it,
+                    actions = listOf(CardAction.Open("content://com.android.calendar/time/$from"), CardAction.Ask(str(R.string.card_ask_calendar)))) }
+                return ToolResult.text(rows.joinToString("\n").ifEmpty { "No events." }, card)
             }
         },
         object : Tool("calendar_add", ToolGroup.Comms, Risk.write, false,
@@ -180,7 +205,11 @@ class CommsTools @Inject constructor(
                     args.str("location")?.let { put(CalendarContract.Events.EVENT_LOCATION, it) }
                     args.str("description")?.let { put(CalendarContract.Events.DESCRIPTION, it) }
                 }) ?: return ToolResult.error("failed", "The calendar provider refused the event.")
-                return ToolResult.text("Event \"${args.reqStr("title")}\" created ${fmt.format(Date(start))}–${fmt.format(Date(end))} in calendar \"${cal.second}\" (${cal.third}). id=${uri.lastPathSegment}")
+                val title = args.reqStr("title")
+                val card = Card.Event(title, at = if (allDay) null else start, time = if (allDay) str(R.string.card_all_day, args.str("start")?.trim() ?: "") else null,
+                    location = args.str("location"), actions = listOf(CardAction.Open("content://com.android.calendar/events/${uri.lastPathSegment}"),
+                        CardAction.Ask(str(R.string.card_ask_event, title))))
+                return ToolResult.text("Event \"$title\" created ${fmt.format(Date(start))}–${fmt.format(Date(end))} in calendar \"${cal.second}\" (${cal.third}). id=${uri.lastPathSegment}", card)
             }
         },
         object : Tool("calendar_new_event", ToolGroup.Comms, Risk.write, true,
@@ -263,12 +292,13 @@ class CommsTools @Inject constructor(
                     kotlinx.coroutines.withTimeoutOrNull(30_000) { all.await() }
                 } finally { runCatching { context.unregisterReceiver(receiver) } }
                 val failed = results.values.filter { it != android.app.Activity.RESULT_OK }
+                val card = Card.Message(to, text, str(R.string.card_channel_sms), if (failed.isEmpty()) "sent" else "failed", listOf(CardAction.Open("sms:$to")))
                 return when {
                     results.isEmpty() -> ToolResult.text("SMS to $to was handed to the phone (${parts.size} part(s)) but no delivery report came within 30s; check the Messages app before resending.")
                     failed.isEmpty() && results.size >= parts.size -> ToolResult.text("SMS sent to $to (${parts.size} part(s)).")
                     failed.isEmpty() -> ToolResult.text("SMS to $to: ${results.size}/${parts.size} part(s) confirmed sent, the rest unconfirmed; check the Messages app before resending.")
                     else -> ToolResult.error("sms_failed", "SMS to $to failed (${failed.map(::smsError).distinct().joinToString()}). Do not retry blindly; tell the user.")
-                }
+                }.withCard(card)
             }
         },
     )

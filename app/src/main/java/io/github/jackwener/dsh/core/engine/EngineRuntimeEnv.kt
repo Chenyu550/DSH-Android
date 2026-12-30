@@ -38,26 +38,34 @@ object EngineRuntimeEnv {
     const val PRELOAD = "node_modules/@dsh-android/bundle-android/android-env.cjs"
 
     /**
-     * Extra Node options (#66): 兼容模式's `--jitless` and the user's 引擎启动参数 (设置 → 关于),
-     * composed by Settings.engineExtraNodeOptions. Carried in the engine env Bundle so the same
-     * string reaches both NODE_OPTIONS and the argv copy that survives AT_SECURE.
+     * Extra Node options (#66): 兼容模式's and the user's 引擎启动参数 (设置 → 关于), composed by
+     * Settings.engineExtraNodeOptions. Carried in the engine env Bundle to [nodeArgv]: they are the
+     * engine's own, so they stay out of the NODE_OPTIONS child processes (pnpm, MCP servers) inherit,
+     * where Node refuses V8 flags and exits.
      */
     const val EXTRA_OPTIONS_ENV = "DSH_ENGINE_NODE_OPTIONS"
 
     /**
-     * V8 without a JIT (no executable memory at run time): the standard way around JIT crashes such
-     * as Android 16 + PAC's bare SIGSEGV (#66). Slower, and WebAssembly is unavailable.
+     * 兼容模式 (#66): JavaScript only in V8's interpreter (no Sparkplug / Maglev / TurboFan code,
+     * regexps interpreted) and WebAssembly only in its baseline compiler, Liftoff: no optimizing
+     * or baseline JS code for a JIT fault (the bare SIGSEGVs of #66) to come from. Not `--jitless`:
+     * it also removes WebAssembly, and with it Node's HTTP/1 parser (undici's llhttp: every model
+     * request fails) and sharp (image attachments).
      */
-    const val JITLESS = "--jitless"
+    val COMPAT_OPTIONS = listOf("--no-sparkplug", "--no-maglev", "--no-turbofan", "--regexp-interpret-all", "--liftoff-only")
 
     /**
      * Node flags a user may not inject: they load or evaluate code before the engine's entry
      * script (a saved option would run it at every engine start), open a debugger port, or make
-     * Node do something other than run the engine (print and exit, watch, test).
+     * Node do something other than run the engine (print and exit, watch, test), or turn
+     * WebAssembly off (networking and images need it, see [COMPAT_OPTIONS]).
      */
     internal val REFUSED_EXTRA_OPTIONS = setOf(
+        "--jitless", "--no-expose-wasm",
         "--expose-internals", "-r", "--require", "--import", "-e", "--eval", "-p", "--print",
         "--input-type", "--loader", "--experimental-loader", "--experimental-default-type",
+        "--experimental-config-file", "--experimental-default-config-file",
+        "--build-snapshot", "--build-snapshot-config", "--experimental-sea-config", "--test-global-setup",
         "-c", "--check", "-i", "--interactive", "-v", "--version", "-h", "--help", "--v8-options",
         "--test", "--watch", "--watch-path", "--run", "--env-file", "--env-file-if-exists", "--completion-bash",
     )
@@ -65,9 +73,17 @@ object EngineRuntimeEnv {
 
     private fun tokens(raw: String?) = raw.orEmpty().split(' ', '\t', '\n').map { it.trim() }.filter { it.isNotEmpty() }
 
+    /** Canonicalize Node/V8 option names (`_` → `-`, multi-char `-flag` → `--flag`) so aliases cannot bypass denylist/dedup. */
+    private fun canonicalOptionName(token: String): String {
+        val raw = token.substringBefore('=').replace('_', '-')
+        return if (raw.startsWith("-") && !raw.startsWith("--") && raw.length > 2) "-$raw" else raw
+    }
+
     private fun accepted(token: String): Boolean {
-        val name = token.substringBefore('=')
-        return FLAG.matches(token) && name !in REFUSED_EXTRA_OPTIONS && !name.startsWith("--inspect") && !name.startsWith("--debug")
+        val name = canonicalOptionName(token)
+        return FLAG.matches(token) && name !in REFUSED_EXTRA_OPTIONS &&
+            !name.startsWith("--inspect") && !name.startsWith("--debug") &&
+            !name.startsWith("--test-") && !name.startsWith("--watch-")
     }
 
     /**
@@ -84,7 +100,8 @@ object EngineRuntimeEnv {
     /**
      * Full Node argv before the entry script. Zygote-forked processes run with AT_SECURE=1, so
      * Node ignores NODE_OPTIONS (and TMPDIR, NODE_COMPILE_CACHE, NODE_EXTRA_CA_CERTS — restored by
-     * [PRELOAD]); the composed NODE_OPTIONS are therefore passed as argv flags as well.
+     * [PRELOAD]); the composed NODE_OPTIONS are therefore passed as argv flags as well, followed by
+     * the engine-only [EXTRA_OPTIONS_ENV].
      */
     fun nodeArgv(engineDir: File, env: Bundle): List<String> {
         val options = mergeNodeOptions(
@@ -117,7 +134,7 @@ object EngineRuntimeEnv {
         env.keySet().forEach { if (it != EXTRA_OPTIONS_ENV) vars[it] = env.getString(it) ?: "" }
         CaBundle.export(context)?.let { vars["NODE_EXTRA_CA_CERTS"] = it.path }
         vars["NODE_COMPILE_CACHE"] = File(context.cacheDir, "node-compile-cache").apply { mkdirs() }.path
-        mergeNodeOptions(vars["NODE_OPTIONS"], RUNTIME_NODE_OPTIONS + parseExtraNodeOptions(env.getString(EXTRA_OPTIONS_ENV)))
+        mergeNodeOptions(vars["NODE_OPTIONS"], RUNTIME_NODE_OPTIONS)
             .takeIf { it.isNotEmpty() }?.let { vars["NODE_OPTIONS"] = it }
         val proxy = systemProxy(context)
         Log.i(TAG, proxy?.let { "engine proxy ${it.host}:${it.port}, ${it.exclusions.size} exclusions" } ?: "no engine proxy (none, or PAC, which Node cannot evaluate)")
@@ -144,10 +161,10 @@ object EngineRuntimeEnv {
         EngineProxy.Proxy(host, port, EngineProxy.parseNonProxyHosts(System.getProperty("http.nonProxyHosts")))
     }.onFailure { Log.w(TAG, "reading the system proxy failed; engine connects directly", it) }.getOrNull()
 
-    /** Joins option lists; a later `--flag[=value]` replaces an earlier one with the same name. */
+    /** Joins option lists; a later `--flag[=value]` replaces an earlier one with the same canonical name. */
     fun mergeNodeOptions(base: String?, extra: List<String>): String {
         val out = LinkedHashMap<String, String>()
-        (base.orEmpty().split(' ').filter { it.isNotBlank() } + extra).forEach { out[it.substringBefore('=')] = it }
+        (base.orEmpty().split(' ').filter { it.isNotBlank() } + extra).forEach { out[canonicalOptionName(it)] = it }
         return out.values.joinToString(" ")
     }
 

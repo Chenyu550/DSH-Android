@@ -11,18 +11,21 @@
 //    config forms (Schemastery → JSON Schema; edits through config-editor, applied live);
 //  - "ask before call" per plugin / MCP server, the `extensions` tool category (androidExtensions
 //    service read by plugin-mode and plugin-guard), notices after a crash or safe mode;
-//  - skill import and MCP helpers.
+//  - skill import and MCP helpers;
+//  - plugin panels (#103, panel.js): the `androidPanel` service and `android/ext/page/*`, `android/ext/action`.
 // Every operation returns plain JSON; failures are UserError objects (errors.js), never throws
 // for an expected refusal.
 import { existsSync, readFileSync, readdirSync, realpathSync, rmSync, statSync, writeFileSync } from 'node:fs'
-import { basename, dirname, join } from 'node:path'
+import { basename, dirname, join, resolve } from 'node:path'
 import { pathToFileURL } from 'node:url'
 import { DEFAULT_INDEXES, bundlesOf, installedOf, isThirdParty, migrateIndexes, settleSafeMode, registryPlanFromEnv, paths as pathsOf, preparePnpmProject, readManifest, readState, removeTree, writeState } from './boot.js'
 import { KNOWN_WEB_ONLY } from './precheck.js'
 import { fromManagerResult, labelsOf, localizedString, localizedText, marketError, userError } from './errors.js'
 import { fetchFirst, fetchLinkJson, fetchMirrored, fetchText, npmFileUrls, usePreferences } from './fetch-sources.js'
 import { skillScripts } from './skills.js'
+import { pruneSources } from './plugin-sources.js'
 import { clientPlatform, clientPlatformOf, hasPlainConfig } from './rows.js'
+import { createPanels } from './panel.js'
 
 export const name = 'android-extensions'
 export const inject = ['loader', 'profileContext']
@@ -184,6 +187,11 @@ export function apply(ctx) {
   }
   ctx.provide('androidExtensions', extensionsApi)
 
+  // ── plugin panels (#103): pages listed under their bundle once the ownership table is built ─────────
+  const panels = createPanels({ notify: (method, params) => NOTIFY(ctx, method, params), log, bundleOf: page => rowOwners.get(page.rowId) ?? page.plugin, ready: () => ownersReady })
+  ctx.provide('androidPanel', panels.service)
+  ctx.effect(() => () => panels.dispose(), 'android-extensions: panels')
+
   // ── per-entry Loader state ─────────────────────────────────────────────────
   const entries = () => { try { return [...ctx.loader.entries()] } catch { return [] } }
   const entryByRow = rowId => entries().find(e => e.options?.id === rowId)
@@ -229,9 +237,24 @@ export function apply(ctx) {
     return out
   }
 
+  /** Third-party bundles' "/" commands (global registrations): what the composer offers and sends through `session/query`. */
+  const pluginCommands = () => {
+    const out = []
+    try {
+      const reg = ctx.get('commands')
+      for (const c of reg?.list?.(undefined) ?? []) {
+        const plugin = rowOwners.get(reg.ownerOf?.(c.name)?.rowId)
+        if (plugin !== undefined) out.push({ name: c.name, description: c.description, ...c.input?.hint ? { hint: c.input.hint } : {}, plugin })
+      }
+    } catch {}
+    return out
+  }
+
   // ── list ───────────────────────────────────────────────────────────────────
   async function list() {
+    await ownersReady
     const manager = await pm()
+    const newer = Object.keys(state.updates.latest ?? {}).length > 0 ? (await import('./updates.js')).newer : () => false
     settle()
     const manifest = readManifest(p) ?? {}
     const selected = bundlesOf(manifest)
@@ -243,13 +266,7 @@ export function apply(ctx) {
     const names = [...new Set([...deps, ...selected.filter(isThirdParty), ...Object.keys(state.suspended)])].filter(isThirdParty)
     const tools = toolsByBundle()
     const commands = new Map()
-    try {
-      const reg = ctx.get('commands')
-      for (const c of reg?.list?.(undefined) ?? []) {
-        const b = rowOwners.get(reg.ownerOf?.(c.name)?.rowId)
-        if (b !== undefined) commands.set(b, [...commands.get(b) ?? [], c.name])
-      }
-    } catch {}
+    for (const c of pluginCommands()) commands.set(c.plugin, [...commands.get(c.plugin) ?? [], c.name])
     const skills = new Map()
     try {
       const { bundlesOwning } = await import('./boot.js')
@@ -325,7 +342,7 @@ export function apply(ctx) {
         overrides: (b.overrides ?? []).map(id => ({ rowId: id, label: rowLabel(id) })),
         skippedOptional: state.skippedOptional?.[nm] ?? [],
         updatable: (from?.kind ?? 'npm') === 'npm',
-        ...state.updates.latest[nm] && b.version && state.updates.latest[nm].version !== b.version ? { update: state.updates.latest[nm] } : {},
+        ...state.updates.latest[nm] && b.version && newer(state.updates.latest[nm].version, b.version) ? { update: state.updates.latest[nm] } : {},
         askBeforeCall: state.askBeforeCall.includes(nm),
         ...suspended ? { suspended } : {},
       })
@@ -445,7 +462,7 @@ export function apply(ctx) {
   async function resolveInput(input) {
     const { resolveSource, SourceError } = await import('./sources.js')
     try {
-      return { source: { ...await resolveSource(input, { registry: plan()[0], staging: p.staging }), input: String(input) } }
+      return { source: { ...await resolveSource(input, { registry: plan()[0], staging: p.staging, sourceDir: p.sourceDir }), input: String(input) } }
     } catch (error) {
       if (error instanceof SourceError) return { error: userError(error.code, { input: String(input).slice(0, 200), ...error.params }) }
       return { error: userError('unknown', { reason: firstLine(error) }) }
@@ -478,6 +495,7 @@ export function apply(ctx) {
     state.askBeforeCall = state.askBeforeCall.filter(k => k !== bundle)
     state.pendingRemoval = state.pendingRemoval.filter(n => n !== bundle)
     save()
+    pruneSources(p.sourceDir, [p.profile, p.mcpServers])
     settle()
     changed()
     return changeView(result)
@@ -507,8 +525,14 @@ export function apply(ctx) {
   /** The directory of a skill in an `.agents/skills/` root inside the app's HOME (the user's own installs), else undefined. */
   const agentsSkillDir = path => {
     const home = process.env.HOME
-    if (!home || !path.startsWith(home + '/')) return undefined
-    const dir = basename(path) === 'SKILL.md' ? dirname(path) : path
+    if (!home || typeof path !== 'string' || path.trim() === '') return undefined
+    const resolvedHome = resolve(home)
+    const resolvedPath = resolve(path)
+    if (!resolvedPath.startsWith(resolvedHome + '/')) return undefined
+    const dir = basename(resolvedPath) === 'SKILL.md' ? dirname(resolvedPath) : resolvedPath
+    if (!dir.startsWith(resolvedHome + '/')) return undefined
+    const leaf = basename(dir)
+    if (!leaf || leaf === '.' || leaf === '..') return undefined
     return dirname(dir).endsWith('/.agents/skills') ? dir : undefined
   }
 
@@ -790,6 +814,8 @@ export function apply(ctx) {
       const url = need(params, 'url')
       try { const entry = await (await market()).entry(url, need(params, 'name')); return { entry: entry ? withWebOnly(entry) : null } } catch (error) { return { error: marketError(error, url) } }
     },
+    'android/ext/commands': async () => { await ownersReady; return { commands: pluginCommands() } },
+    ...panels.methods,
     // skills
     'android/ext/skills/list': async () => {
       const items = (await listedSkills()).map(s => {
@@ -809,7 +835,7 @@ export function apply(ctx) {
         const name = need(params, 'name')
         // #76: a skill installed into an `.agents/skills/` root in the app's HOME (by the agent, `npx skills add`) is removable too.
         const dir = (await listedSkills()).filter(s => s.name === name).map(s => agentsSkillDir(s.path ?? '')).find(d => d !== undefined)
-        if (dir !== undefined) rmSync(dir, { recursive: true, force: true })
+        if (dir !== undefined) { rmSync(dir, { recursive: true, force: true }); return {} }
         return (await skills()).remove(name)
       } catch (error) { return { error: skillError(error) } }
     },
@@ -841,16 +867,28 @@ export function apply(ctx) {
   }
 
   ctx.on('sdk-extensions/resolve', method => methods.get(method))
-  ctx.on('plugin-manager/changed', () => { void computeRowOwners() })
+  // The composer's "/" list follows plugin commands as they come and go (boot, a row toggled, a restart).
+  let commandsTimer
+  const commandsChanged = () => {
+    clearTimeout(commandsTimer)
+    commandsTimer = setTimeout(() => NOTIFY(ctx, 'android.ext.commands', { commands: pluginCommands() }), 200)
+  }
+  ctx.on('commands/change', commandsChanged)
+  ctx.effect(() => () => clearTimeout(commandsTimer), 'android-extensions: commands notice')
+  ctx.on('plugin-manager/changed', () => { void computeRowOwners().then(commandsChanged) })
 
   // A first boot creates the profile inside dsh's boot, after main.mjs prepared it.
   try { if (existsSync(join(p.profile, 'package.json'))) preparePnpmProject(p.profile, p) } catch {}
 
   // After the tree is up: ownership table, deferred removals, notices for the app.
-  void (async () => {
+  const ownersReady = (async () => {
     try { await ctx.loader.await?.() } catch {}
     await computeRowOwners().catch(() => {})
+  })()
+  void (async () => {
+    await ownersReady
     try { ctx.emit('tools/change') } catch {}
+    commandsChanged()
     for (const nm of [...state.pendingRemoval]) {
       if (bundlesOf(readManifest(p)).includes(nm) || (profile.startedBundles ?? []).includes(nm)) continue
       await exclusive(() => removeNow(nm)).catch(error => log('warn', `deferred removal of ${nm} failed: ${error?.message ?? error}`))

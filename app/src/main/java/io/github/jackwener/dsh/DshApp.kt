@@ -17,7 +17,7 @@ import kotlinx.coroutines.launch
 import javax.inject.Inject
 
 @HiltAndroidApp
-class DshApp : Application() {
+class DshApp : Application(), coil3.SingletonImageLoader.Factory {
     @Inject lateinit var triggers: dagger.Lazy<TriggerHub>
     @Inject lateinit var settings: dagger.Lazy<SettingsRepository>
     @Inject lateinit var secrets: dagger.Lazy<io.github.jackwener.dsh.core.data.SecretStore>
@@ -39,7 +39,7 @@ class DshApp : Application() {
         val guard = CoroutineExceptionHandler { _, e -> android.util.Log.e("DshApp", "startup task failed", e) }
         CoroutineScope(SupervisorJob() + Dispatchers.Default + guard).launch {
             // Import :engine crash records (ApplicationExitInfo / tombstones) from earlier runs.
-            runCatching { io.github.jackwener.dsh.core.engine.EngineDiagnostics.collectExitInfo(this@DshApp) }
+            runCatching { engine.get().collectExits() }
             runCatching { triggers.get().sync() }.onFailure { android.util.Log.e("DshApp", "automation sync failed", it) }
             if (settings.get().current().floatingBall) runCatching { FloatingBallService.setEnabled(this@DshApp, true) }
             runCatching { agentScreen.get().restoreLeftoverMutes() }
@@ -47,6 +47,14 @@ class DshApp : Application() {
             runCatching { engine.get().keepAlive() }
         }
     }
+
+    /** Coil for every image in the app; chat images (#102) also come from the web and animate. */
+    override fun newImageLoader(context: coil3.PlatformContext): coil3.ImageLoader = coil3.ImageLoader.Builder(context)
+        .components {
+            add(coil3.network.NetworkFetcher.Factory({ io.github.jackwener.dsh.core.designsystem.UrlConnectionClient() }))
+            add(coil3.gif.AnimatedImageDecoder.Factory())
+        }
+        .build()
 
     override fun onConfigurationChanged(newConfig: android.content.res.Configuration) {
         super.onConfigurationChanged(newConfig)

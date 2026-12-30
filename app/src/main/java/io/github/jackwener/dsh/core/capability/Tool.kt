@@ -56,15 +56,19 @@ class ToolResult(
     val outcome: ActionOutcome? = null,
     /** Fingerprint of the screen the call left behind ([Frame.fingerprint]), for the loop guard. */
     val screen: Int? = null,
+    /** The user's card for this result (docs/RESULT-CARDS.md): stored as an `app/card` local event, never sent to the engine. */
+    val card: Card? = null,
 ) {
-    fun withOutcome(o: ActionOutcome?, screen: Int? = this.screen) = ToolResult(ok, content, errorCode, errorMessage, o, screen)
+    fun withOutcome(o: ActionOutcome?, screen: Int? = this.screen) = ToolResult(ok, content, errorCode, errorMessage, o, screen, card)
+
+    fun withCard(c: Card?) = ToolResult(ok, content, errorCode, errorMessage, outcome, screen, c)
 
     /** Adds a paragraph to the model-facing text (the error message too, for failed calls). */
     fun appendText(text: String): ToolResult {
         val i = content.indexOfLast { it is Content.Text }
         val next = if (i < 0) listOf(Content.Text(text)) + content
             else content.toMutableList().also { it[i] = Content.Text((it[i] as Content.Text).text + "\n\n" + text) }
-        return ToolResult(ok, next, errorCode, errorMessage?.let { "$it\n\n$text" }, outcome, screen)
+        return ToolResult(ok, next, errorCode, errorMessage?.let { "$it\n\n$text" }, outcome, screen, card)
     }
 
     /** Puts a line before the model-facing text (e.g. which screen the call used). */
@@ -72,13 +76,13 @@ class ToolResult(
         val i = content.indexOfFirst { it is Content.Text }
         val next = if (i < 0) listOf(Content.Text(text)) + content
             else content.toMutableList().also { it[i] = Content.Text(text + "\n" + (it[i] as Content.Text).text) }
-        return ToolResult(ok, next, errorCode, errorMessage?.let { "$text\n$it" }, outcome, screen)
+        return ToolResult(ok, next, errorCode, errorMessage?.let { "$text\n$it" }, outcome, screen, card)
     }
 
     companion object {
-        fun text(text: String) = ToolResult(true, listOf(Content.Text(text)))
-        fun image(mime: String, b64: String, caption: String? = null) =
-            ToolResult(true, listOfNotNull(caption?.let { Content.Text(it) }, Content.Image(mime, b64)))
+        fun text(text: String, card: Card? = null) = ToolResult(true, listOf(Content.Text(text)), card = card)
+        fun image(mime: String, b64: String, caption: String? = null, card: Card? = null) =
+            ToolResult(true, listOfNotNull(caption?.let { Content.Text(it) }, Content.Image(mime, b64)), card = card)
         fun error(code: String, message: String) = ToolResult(false, listOf(Content.Text(message)), code, message)
     }
 }

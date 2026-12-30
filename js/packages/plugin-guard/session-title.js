@@ -49,7 +49,9 @@ export function chooseEffort(model, want, conversation) {
   const ids = (model?.reasoning?.efforts ?? []).map(e => e?.id).filter(id => typeof id === 'string')
   if (ids.length === 0) return undefined
   if (want === CONVERSATION) return ids.includes(conversation) ? conversation : undefined
-  return ids.includes(want) ? want : ids[0]
+  // Thinking-toggle models list ['enabled', 'disabled'] or ['adaptive', 'disabled']: prefer explicit off levels for 'lowest'.
+  const lowest = ['off', 'none', 'disabled'].find(id => ids.includes(id)) ?? ids[0]
+  return ids.includes(want) ? want : lowest
 }
 
 const textOf = content => Array.isArray(content)

@@ -74,6 +74,8 @@ class RemoteHostStore @Inject constructor(@ApplicationContext private val contex
 
     suspend fun setWorkspace(id: String?) = context.remoteStore.edit { if (id == null) it.remove(K.workspace) else it[K.workspace] = id }
 
+    fun hasSecret(host: RemoteHost, kind: RemoteHost.Secret): Boolean = secrets.exists(host.secretName(kind))
+
     fun secret(host: RemoteHost, kind: RemoteHost.Secret): String? = secrets.read(host.secretName(kind))
 
     /** The SSH target of [host] with its stored credential. */
@@ -86,9 +88,14 @@ class RemoteHostStore @Inject constructor(@ApplicationContext private val contex
     )
 
     /** The remote dsh's environment: this phone's DeepSeek API key (when shared), then the user's variables. */
-    fun launch(host: RemoteHost): RemoteRuntime.Launch {
+    fun launch(host: RemoteHost): RemoteRuntime.Launch = launchWithEnv(host, secret(host, RemoteHost.Secret.Env).orEmpty())
+
+    /** Like [launch], but using [draftEnv] directly instead of reading saved env secrets (for 测试连接). */
+    fun testLaunch(host: RemoteHost, draftEnv: String): RemoteRuntime.Launch = launchWithEnv(host, draftEnv)
+
+    private fun launchWithEnv(host: RemoteHost, rawEnv: String): RemoteRuntime.Launch {
         val apiKey = if (host.shareApiKey) secrets.read() else null
-        val user = RemoteEnv.parse(secret(host, RemoteHost.Secret.Env).orEmpty()).getOrDefault(emptyList())
+        val user = RemoteEnv.parse(rawEnv).getOrDefault(emptyList())
         val env = listOfNotNull(apiKey?.let { "DEEPSEEK_API_KEY" to it }) + user
         return RemoteRuntime.Launch(host.id, host.workdir, host.dshCommand.ifBlank { RemoteHost.DEFAULT_COMMAND },
             host.provider.ifBlank { RemoteHost.DEFAULT_PROVIDER }, host.model.ifBlank { io.github.jackwener.dsh.core.provider.DEFAULT_DEEPSEEK_MODEL }, env)

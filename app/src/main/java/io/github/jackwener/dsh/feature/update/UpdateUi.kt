@@ -147,7 +147,7 @@ private fun openReleases(context: Context) {
 }
 
 fun failureText(context: Context, f: UpdateFailure): String = when (f) {
-    is UpdateFailure.Network -> context.getString(R.string.upd_err_network, f.detail.take(200))
+    is UpdateFailure.Network -> context.getString(R.string.upd_err_network, f.detail.take(600))
     is UpdateFailure.NoSpace -> context.getString(R.string.upd_err_space, size(context, f.needed))
     UpdateFailure.UnknownSourcesDenied -> context.getString(R.string.upd_err_unknown_sources)
     is UpdateFailure.Install -> context.getString(R.string.upd_err_install, listOfNotNull("status ${f.status}", f.message).joinToString(": "))

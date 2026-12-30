@@ -9,6 +9,7 @@ import androidx.lifecycle.viewModelScope
 import dagger.hilt.android.lifecycle.HiltViewModel
 import dagger.hilt.android.qualifiers.ApplicationContext
 import io.github.jackwener.dsh.core.engine.EngineRuntimeEnv
+import io.github.jackwener.dsh.core.data.BallSize
 import io.github.jackwener.dsh.core.data.BusySend
 import io.github.jackwener.dsh.core.data.Effort
 import io.github.jackwener.dsh.core.data.SecretStore
@@ -75,6 +76,8 @@ class SettingsViewModel @Inject constructor(
     val usage: StateFlow<List<UsageEntity>> = usage.observe().stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
     val usageTotal: StateFlow<UsageEntity?> = usage.observeTotal().stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), null)
     val engineState: StateFlow<EngineState> = engine.state
+    /** The section list beside the pages (#122): each page draws its own, all at one position. */
+    val indexScroll = androidx.compose.foundation.ScrollState(0)
     val doctor = MutableStateFlow<List<DoctorCheck>>(emptyList())
     val keyStatus = MutableStateFlow<String?>(null)
 
@@ -111,6 +114,7 @@ class SettingsViewModel @Inject constructor(
     fun deleteProvider(p: ProviderConfig) = viewModelScope.launch {
         withContext(Dispatchers.IO) { secrets.clear(p.secretName); p.headers.filter { it.secret }.forEach { secrets.clear(p.headerSecretName(it.name)) } }
         repo.deleteProvider(p.id)
+        engine.forgetCatalogProvider(p.id)
     }
     /** Headers of the app's own requests to a provider (listing, connection test): the editor's rows or [p]'s stored ones. */
     private fun requestHeaders(existing: ProviderConfig?, rows: List<HeaderRow>?, sessionHeader: String?): Map<String, String> =
@@ -195,11 +199,12 @@ class SettingsViewModel @Inject constructor(
     val permissionTick = MutableStateFlow(0)
     fun setBall(on: Boolean) = viewModelScope.launch { repo.setFloatingBall(on); FloatingBallService.setEnabled(context, on) }
     fun setBallStatus(on: Boolean) = viewModelScope.launch { repo.setBallStatus(on) }
+    fun setBallSize(v: BallSize) = viewModelScope.launch { repo.setBallSize(v) }
     fun setLimits(daily: Long, session: Long) = viewModelScope.launch { repo.setLimits(daily, session) }
     fun setEngineNodeOptions(raw: String) = viewModelScope.launch { repo.setEngineNodeOptions(EngineRuntimeEnv.parseExtraNodeOptions(raw).joinToString(" ")) }
     /** The bundled engine's version (`engine-version.txt`, e.g. `0.2.1-rc.5-a3222e7ad23`), shown in 关于 (#79). */
     val engineVersion: String? by lazy { runCatching { context.assets.open("engine-version.txt").bufferedReader().use { it.readText().trim() } }.getOrNull() }
-    fun setEngineJitless(on: Boolean) = viewModelScope.launch { repo.setEngineJitless(on) }
+    fun setEngineCompat(on: Boolean) = viewModelScope.launch { repo.setEngineCompat(on) }
     fun toggleNotificationApp(pkg: String) = viewModelScope.launch {
         val cur = settings.value.notificationBlocked
         repo.setNotificationBlocked(if (pkg in cur) cur - pkg else cur + pkg)

@@ -332,16 +332,36 @@ fun ProviderConfig.limitsOf(model: String): EffectiveLimits = ThirdParty.resolve
 /** Whether [model] gets images (the engine declaration in [renderProfilePatch]; the composer's notice). */
 fun ProviderConfig.acceptsImages(model: String): Boolean = ModelVision.resolve(model, limits[model]).first
 
-/** What the composer / engine route resolves to. `provider == null` is DeepSeek. */
-data class ModelChoice(val provider: ProviderConfig?, val model: String) {
-    val isDeepSeek get() = provider == null
-    /** Third-party limits; null for DeepSeek. */
+/**
+ * What the composer / engine route resolves to: a model of one of the app's own providers ([provider]), a
+ * model only the engine's directory lists ([engine]: a plugin's adapter, see [EngineCatalog]), or DeepSeek
+ * (both null).
+ */
+data class ModelChoice(val provider: ProviderConfig?, val model: String, val engine: EngineCatalog.EngineProvider? = null) {
+    val isDeepSeek get() = provider == null && engine == null
+    /** The route id `android/session/model` gets: the app provider's, the engine provider's, or "" for DeepSeek. */
+    val routeProvider: String get() = provider?.id ?: engine?.id ?: ""
+    /** The name the composer shows: a DeepSeek model's dsh name, a listed model's own name, else its id. */
+    val label: String get() = when {
+        engine != null -> engine.model(model)?.label ?: model
+        provider != null -> model
+        else -> DEEPSEEK_MODELS.firstOrNull { it.first == model }?.second ?: model
+    }
+    /** Third-party limits; null for DeepSeek and for a model only the engine lists (no limits known). */
     val limits: EffectiveLimits? get() = provider?.limitsOf(model)
     val contextWindow get() = limits?.contextWindow ?: DEEPSEEK_CONTEXT
-    /** Where [contextWindow] came from; null for DeepSeek (a fixed fact). */
+    /** Where [contextWindow] came from; null for DeepSeek (a fixed fact) and for an engine-listed model. */
     val contextSource get() = limits?.contextSource
-    /** Images reach the model (else the engine sends a text placeholder): DeepSeek per model (V4.1-Flash sees, V4-Pro does not). */
-    val acceptsImages: Boolean get() = provider?.acceptsImages(model) ?: ModelVision.engineDefault(model)
+    /**
+     * Images reach the model (else the engine sends a text placeholder): DeepSeek per model (V4.1-Flash sees,
+     * V4-Pro does not); a model only the engine lists as its adapter declares (`inputModalities`), else assumed
+     * to see them — a false "text only" warning is worse than a missing one.
+     */
+    val acceptsImages: Boolean get() = when {
+        provider != null -> provider.acceptsImages(model)
+        engine != null -> engine.model(model)?.acceptsImages ?: true
+        else -> ModelVision.engineDefault(model)
+    }
     companion object { const val DEEPSEEK_CONTEXT = 1_000_000L }
 }
 
@@ -350,12 +370,20 @@ const val DEFAULT_DEEPSEEK_MODEL = "deepseek-flash"
 
 /**
  * Resolve the saved selection: a third-party (provider, model) only while that provider exists, is
- * enabled and still lists the model; otherwise DeepSeek (the saved DeepSeek model, or flash).
+ * enabled and still lists the model; a model only the engine's directory lists ([engine]) while it lists
+ * it; otherwise DeepSeek (the saved DeepSeek model, or flash).
  */
-fun resolveChoice(provider: String, model: String, providers: List<ProviderConfig>): ModelChoice {
+fun resolveChoice(provider: String, model: String, providers: List<ProviderConfig>, engine: EngineCatalog = EngineCatalog.Empty): ModelChoice {
     if (provider.isNotEmpty()) {
-        val p = providers.firstOrNull { it.id == provider && it.enabled }
-        if (p != null && model in p.models) return ModelChoice(p, model)
+        val appProvider = providers.firstOrNull { it.id == provider }
+        if (appProvider != null) {
+            if (appProvider.enabled && model in appProvider.models) return ModelChoice(appProvider, model)
+            // Disabled app provider or deleted model (#64): never fall through to stale cached engineCatalog.
+        } else if (provider !in io.github.jackwener.dsh.core.engine.EngineManager.DEEPSEEK_ROUTES) {
+            // A route a plugin registered in the engine: no app-side provider entry, only the directory's entry.
+            val e = engine.provider(provider)?.takeIf { it.model(model) != null }
+            if (e != null) return ModelChoice(null, model, e)
+        }
     }
     return ModelChoice(null, model.takeIf { m -> DEEPSEEK_MODELS.any { it.first == m } } ?: DEFAULT_DEEPSEEK_MODEL)
 }

@@ -14,7 +14,15 @@ import android.webkit.MimeTypeMap
 import io.github.jackwener.dsh.R
 import java.io.File
 import java.io.FileNotFoundException
+import java.io.IOException
 import java.net.URLConnection
+import java.nio.file.FileVisitResult
+import java.nio.file.Files
+import java.nio.file.LinkOption
+import java.nio.file.Path
+import java.nio.file.SimpleFileVisitor
+import java.nio.file.StandardCopyOption
+import java.nio.file.attribute.BasicFileAttributes
 
 /**
  * The agent's working directory ([Workspace]) as a storage root (#76): "DSH" in the system Files
@@ -59,14 +67,44 @@ class WorkspaceProvider : DocumentsProvider() {
 
     override fun querySearchDocuments(rootId: String, query: String, projection: Array<out String>?): Cursor {
         val c = MatrixCursor(projection ?: DOCUMENT_COLUMNS)
-        home.walkTopDown().onEnter { Workspace.inside(home, it) }.drop(1)
-            .filter { it.name.contains(query, ignoreCase = true) }.take(MAX_SEARCH_RESULTS)
-            .forEach { f -> Workspace.docIdOf(home, f)?.let { addFile(c, it, f) } }
+        val rootPath = home.toPath()
+        var found = 0
+        runCatching {
+            Files.walkFileTree(rootPath, object : SimpleFileVisitor<Path>() {
+                override fun preVisitDirectory(dir: Path, attrs: BasicFileAttributes): FileVisitResult {
+                    if (found >= MAX_SEARCH_RESULTS) return FileVisitResult.TERMINATE
+                    if (dir != rootPath) {
+                        if (attrs.isSymbolicLink) return FileVisitResult.SKIP_SUBTREE
+                        val f = dir.toFile()
+                        if (!Workspace.inside(home, f)) return FileVisitResult.SKIP_SUBTREE
+                        if (f.name.contains(query, ignoreCase = true)) {
+                            Workspace.docIdOf(home, f)?.let { addFile(c, it, f); found++ }
+                        }
+                    }
+                    return FileVisitResult.CONTINUE
+                }
+                override fun visitFile(file: Path, attrs: BasicFileAttributes): FileVisitResult {
+                    if (found >= MAX_SEARCH_RESULTS) return FileVisitResult.TERMINATE
+                    if (attrs.isSymbolicLink) return FileVisitResult.CONTINUE
+                    val f = file.toFile()
+                    if (f.name.contains(query, ignoreCase = true) && Workspace.inside(home, f)) {
+                        Workspace.docIdOf(home, f)?.let { addFile(c, it, f); found++ }
+                    }
+                    return FileVisitResult.CONTINUE
+                }
+                override fun visitFileFailed(file: Path, exc: IOException) = FileVisitResult.CONTINUE
+            })
+        }
         return c
     }
 
-    override fun isChildDocument(parentDocumentId: String, documentId: String): Boolean =
-        documentId.startsWith("$parentDocumentId/") && Workspace.fileOf(home, documentId) != null
+    override fun isChildDocument(parentDocumentId: String, documentId: String): Boolean {
+        val parent = Workspace.fileOf(home, parentDocumentId) ?: return false
+        val child = Workspace.fileOf(home, documentId) ?: return false
+        val pCanon = runCatching { parent.canonicalFile }.getOrNull() ?: return false
+        val cCanon = runCatching { child.canonicalFile }.getOrNull() ?: return false
+        return cCanon != pCanon && Workspace.inside(parent, child)
+    }
 
     override fun getDocumentType(documentId: String): String = mimeOf(fileOf(documentId))
 
@@ -91,7 +129,7 @@ class WorkspaceProvider : DocumentsProvider() {
 
     override fun renameDocument(documentId: String, displayName: String): String {
         val file = fileOf(documentId)
-        if (documentId == Workspace.ROOT_ID) throw UnsupportedOperationException("the root cannot be renamed")
+        if (isRoot(file)) throw UnsupportedOperationException("the root cannot be renamed")
         val target = uniqueChild(file.parentFile!!, sanitize(displayName))
         if (!file.renameTo(target)) throw FileNotFoundException("could not rename $documentId")
         notifyParentOf(documentId)
@@ -100,8 +138,8 @@ class WorkspaceProvider : DocumentsProvider() {
 
     override fun deleteDocument(documentId: String) {
         val file = fileOf(documentId)
-        if (documentId == Workspace.ROOT_ID) throw UnsupportedOperationException("the root cannot be deleted")
-        if (!file.deleteRecursively()) throw FileNotFoundException("could not delete $documentId")
+        if (isRoot(file)) throw UnsupportedOperationException("the root cannot be deleted")
+        if (!deleteNoFollow(file)) throw FileNotFoundException("could not delete $documentId")
         revokeDocumentPermission(documentId)
         notifyParentOf(documentId)
     }
@@ -111,7 +149,8 @@ class WorkspaceProvider : DocumentsProvider() {
     override fun moveDocument(sourceDocumentId: String, sourceParentDocumentId: String, targetParentDocumentId: String): String {
         val file = fileOf(sourceDocumentId)
         val dir = fileOf(targetParentDocumentId)
-        if (sourceDocumentId == Workspace.ROOT_ID || targetParentDocumentId.startsWith("$sourceDocumentId/")) throw IllegalArgumentException("cannot move a folder into itself")
+        if (!dir.isDirectory) throw FileNotFoundException("not a folder: $targetParentDocumentId")
+        if (isRoot(file) || Workspace.inside(file, dir)) throw IllegalArgumentException("cannot move a folder into itself")
         val target = uniqueChild(dir, file.name)
         if (!file.renameTo(target)) throw FileNotFoundException("could not move $sourceDocumentId")
         notifyChildren(sourceParentDocumentId); notifyChildren(targetParentDocumentId)
@@ -121,12 +160,59 @@ class WorkspaceProvider : DocumentsProvider() {
     override fun copyDocument(sourceDocumentId: String, targetParentDocumentId: String): String {
         val file = fileOf(sourceDocumentId)
         val dir = fileOf(targetParentDocumentId)
-        if (targetParentDocumentId == sourceDocumentId || targetParentDocumentId.startsWith("$sourceDocumentId/")) throw IllegalArgumentException("cannot copy a folder into itself")
+        if (!dir.isDirectory) throw FileNotFoundException("not a folder: $targetParentDocumentId")
+        if (Workspace.inside(file, dir)) throw IllegalArgumentException("cannot copy a folder into itself")
         val target = uniqueChild(dir, file.name)
-        if (!file.copyRecursively(target)) throw FileNotFoundException("could not copy $sourceDocumentId")
+        if (!copyNoFollow(file, target)) throw FileNotFoundException("could not copy $sourceDocumentId")
         notifyChildren(targetParentDocumentId)
         return Workspace.docIdOf(home, target)!!
     }
+
+    private fun isRoot(file: File): Boolean =
+        runCatching { file.canonicalFile == home.canonicalFile }.getOrDefault(false)
+
+    /** Deletes [file] without following symlinks (unlinks symlinks instead of deleting their targets). */
+    private fun deleteNoFollow(file: File): Boolean = runCatching {
+        val root = file.toPath()
+        if (Files.isSymbolicLink(root) || !Files.isDirectory(root, LinkOption.NOFOLLOW_LINKS)) {
+            Files.deleteIfExists(root)
+        } else {
+            Files.walkFileTree(root, object : SimpleFileVisitor<Path>() {
+                override fun visitFile(f: Path, attrs: BasicFileAttributes): FileVisitResult {
+                    Files.deleteIfExists(f); return FileVisitResult.CONTINUE
+                }
+                override fun postVisitDirectory(d: Path, exc: IOException?): FileVisitResult {
+                    if (exc != null) throw exc
+                    Files.deleteIfExists(d); return FileVisitResult.CONTINUE
+                }
+            })
+        }
+        true
+    }.getOrDefault(false)
+
+    /** Copies [src] to [dst] without following symlinks (skips symlink entries so external targets cannot be copied). */
+    private fun copyNoFollow(src: File, dst: File): Boolean = runCatching {
+        val srcRoot = src.toPath()
+        val dstRoot = dst.toPath()
+        if (Files.isSymbolicLink(srcRoot)) return false
+        if (!Files.isDirectory(srcRoot, LinkOption.NOFOLLOW_LINKS)) {
+            Files.copy(srcRoot, dstRoot, StandardCopyOption.REPLACE_EXISTING)
+        } else {
+            Files.walkFileTree(srcRoot, object : SimpleFileVisitor<Path>() {
+                override fun preVisitDirectory(dir: Path, attrs: BasicFileAttributes): FileVisitResult {
+                    if (attrs.isSymbolicLink) return FileVisitResult.SKIP_SUBTREE
+                    Files.createDirectories(dstRoot.resolve(srcRoot.relativize(dir)))
+                    return FileVisitResult.CONTINUE
+                }
+                override fun visitFile(f: Path, attrs: BasicFileAttributes): FileVisitResult {
+                    if (attrs.isSymbolicLink) return FileVisitResult.CONTINUE
+                    Files.copy(f, dstRoot.resolve(srcRoot.relativize(f)), StandardCopyOption.REPLACE_EXISTING)
+                    return FileVisitResult.CONTINUE
+                }
+            })
+        }
+        true
+    }.getOrDefault(false)
 
     private fun fileOf(docId: String): File =
         Workspace.fileOf(home, docId)?.takeIf { it.exists() } ?: throw FileNotFoundException("no document $docId")

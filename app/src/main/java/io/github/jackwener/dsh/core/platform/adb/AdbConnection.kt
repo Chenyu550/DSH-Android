@@ -89,8 +89,8 @@ class AdbConnection private constructor(private var socket: Socket, private val 
     private fun handshake(timeoutMs: Int) {
         try { handshakeSteps(timeoutMs) } catch (e: IOException) {
             // A failure once TLS started (alert, reset, EOF; in TLS 1.3 the client certificate is
-            // judged after our side finished) means adbd does not know this key.
-            if (e is AdbNotPairedException || !tlsStarted) throw e
+            // judged after our side finished) means adbd does not know this key. Timeouts stay IOException.
+            if (e is AdbNotPairedException || e is java.net.SocketTimeoutException || !tlsStarted) throw e
             throw AdbNotPairedException("adbd rejected DSH's key (not paired, or the pairing was removed): ${e.message ?: e.javaClass.simpleName}")
         }
     }
@@ -161,6 +161,8 @@ class AdbConnection private constructor(private var socket: Socket, private val 
         val local = nextId.getAndIncrement()
         val queue = LinkedBlockingQueue<AdbMessage>()
         streams[local] = queue
+        var remote = 0
+        var peerClosed = false
         try {
             if (closed) throw AdbClosedException()
             send(AdbMessage(AdbMessage.OPEN, local, 0, ((if (v2) "shell,v2,raw:" else "shell:") + command + "\u0000").toByteArray()))
@@ -177,17 +179,17 @@ class AdbConnection private constructor(private var socket: Socket, private val 
             fun result(code: Int) = ShellResult(code, out.toString(Charsets.UTF_8.name()).take(outputCap), VIA)
             fun append(b: ByteArray) { if (out.size() < outputCap * 4) out.write(b, 0, minOf(b.size, outputCap * 4 - out.size())) }
             val first = next() ?: return result(TIMED_OUT)
-            if (first.command == AdbMessage.CLSE) throw IOException("adbd refused the shell service")
-            val remote = first.arg0
+            if (first.command == AdbMessage.CLSE) {
+                peerClosed = true
+                throw IOException("adbd refused the shell service")
+            }
+            remote = first.arg0
             // No stdin: close it so commands that read it end instead of waiting for the timeout.
             if (v2) send(AdbMessage(AdbMessage.WRTE, local, remote, ShellPacket.encode(ShellPacket.CLOSE_STDIN, AdbMessage.EMPTY)))
             val decoder = ShellPacket.Decoder()
             var exit: Int? = null
             while (true) {
-                val m = next() ?: run {
-                    runCatching { send(AdbMessage(AdbMessage.CLSE, local, remote)) }
-                    return result(TIMED_OUT)
-                }
+                val m = next() ?: return result(TIMED_OUT)
                 when (m.command) {
                     AdbMessage.WRTE -> {
                         send(AdbMessage(AdbMessage.OKAY, local, remote))
@@ -199,11 +201,15 @@ class AdbConnection private constructor(private var socket: Socket, private val 
                             }
                         }
                     }
-                    AdbMessage.CLSE -> return result(exit ?: if (v2) -1 else 0)
+                    AdbMessage.CLSE -> {
+                        peerClosed = true
+                        return result(exit ?: if (v2) -1 else 0)
+                    }
                 }
             }
         } finally {
             streams.remove(local)
+            if (remote != 0 && !peerClosed && !closed) runCatching { send(AdbMessage(AdbMessage.CLSE, local, remote)) }
         }
     }
 

@@ -125,6 +125,7 @@
     <string name="queue_edit">Изменить сообщение в очереди</string>
     <string name="queue_delete">Удалить сообщение из очереди</string>
     <string name="queue_steer">Вклиниться</string>
+    <string name="queue_to_front">Переместить в начало</string>
     <string name="steer_pending">Ждёт вклинивания в текущую задачу</string>
     <string name="todos">Задачи</string>
     <string name="todos_all_done">Всё выполнено</string>
@@ -146,11 +147,17 @@
     <string name="translation_err_other">Не удалось перевести: %1$s</string>
     <string name="inspect">Просмотр</string>
     <string name="copied">Скопировано</string>
+    <string name="math_copy">Копировать формулу</string>
     <string name="screenshot">Снимок экрана</string>
     <string name="images_n">Изображения ×%1$d</string>
     <string name="files_n">Файлы ×%1$d</string>
     <string name="turn_done_in">Готово за %1$s</string>
     <string name="turn_done">Готово</string>
+    <!-- A plugin's "/" command in the conversation (#100) -->
+    <string name="command_running">Выполняется</string>
+    <string name="command_done">Выполнено</string>
+    <string name="command_failed">Не удалось</string>
+    <string name="slash_plugin_command">Плагин %1$s</string>
     <string name="turn_failed">Раунд завершился ошибкой</string>
     <string name="turn_stopped">Остановлено</string>
     <string name="turn_steered">Обработка до вклинивания</string>
@@ -506,6 +513,11 @@
     <string name="floating_ball_desc">Нажми на него поверх любого App, долгое нажатие — голосовая задача, двойное нажатие отправит DSH текущий экран</string>
     <string name="ball_status_setting">Показывать статус во время работы</string>
     <string name="ball_status_setting_desc">Рядом с плавающим шаром видно, что делает агент; когда он управляет твоим экраном, край экрана подсвечивается</string>
+    <string name="ball_size_setting">Размер плавающего шара</string>
+    <string name="ball_size_setting_desc">Шар и текст статуса рядом с ним масштабируются вместе</string>
+    <string name="ball_size_small">Маленький</string>
+    <string name="ball_size_medium">Средний</string>
+    <string name="ball_size_large">Большой</string>
     <string name="default_assistant">Сделать помощником по умолчанию</string>
     <string name="default_assistant_desc">Вызов долгим нажатием кнопки питания или жестом, плюс чтение текущей страницы</string>
     <string name="key_connected">Подключено</string>
@@ -740,6 +752,10 @@
     <string name="web_blocked_title">Google не разрешает вход внутри приложения</string>
     <string name="web_blocked_desc">Google не разрешает входить со страницы внутри приложения. Войди через браузер — после входа DSH откроется снова.</string>
     <string name="web_no_browser">Нет доступного браузера. Вход продолжится внутри приложения.</string>
+    <string name="web_open_in_browser">Открыть в браузере</string>
+    <string name="web_app_unavailable">Не удалось открыть приложение для этой ссылки — возможно, оно не установлено. Можно открыть страницу в браузере: значок глобуса справа вверху.</string>
+    <string name="web_app_unavailable_short">Не удалось открыть приложение для этой ссылки — возможно, оно не установлено.</string>
+    <string name="web_browser_unavailable">Нет доступного браузера.</string>
     <string name="prov_group">Сторонние провайдеры</string>
     <string name="prov_group_desc">Интерфейс, совместимый с OpenAI. API Key хранится на устройстве в зашифрованном виде и передаётся движку только при вызове модели.</string>
     <string name="prov_add">Добавить провайдера</string>
@@ -977,10 +993,10 @@
     <string name="set_engine_options">Параметры запуска движка (расширенные)</string>
     <string name="set_engine_options_desc">Дополнительные флаги Node через пробел, например --max-old-space-size=1024. Неверный флаг может помешать запуску движка; сохранённые флаги применяются при перезапуске простаивающего движка.</string>
     <string name="set_engine_options_none">Не заданы</string>
-    <string name="set_engine_options_refused">Не принимается: %1$s (флаги, загружающие код, открывающие порт отладчика или заставляющие Node делать что-то кроме запуска движка)</string>
-    <string name="engine_jitless">Режим совместимости (без JIT)</string>
-    <string name="engine_jitless_desc">Включите, если движок на этом устройстве постоянно падает (SIGSEGV, часто на Android 16): V8 работает без JIT-компилятора — стабильнее, но медленнее, а функции, которым нужен WebAssembly (например, обработка изображений во вложениях), недоступны. Применяется при перезапуске простаивающего движка.</string>
-    <string name="engine_jitless_auto">Включён автоматически %1$s после повторных сбоев движка; если выключить, автоматически больше не включится.</string>
+    <string name="set_engine_options_refused">Не принимается: %1$s (флаги, загружающие код, открывающие порт отладчика, заставляющие Node делать что-то кроме запуска движка или отключающие WebAssembly)</string>
+    <string name="engine_compat">Режим совместимости (без JIT для JS)</string>
+    <string name="engine_compat_desc">Включите, если движок на этом устройстве постоянно падает (SIGSEGV): JavaScript интерпретируется, а не компилируется в машинный код — стабильнее, но медленнее; сеть и вложенные изображения продолжают работать. Применяется при перезапуске простаивающего движка.</string>
+    <string name="engine_compat_auto">Включён автоматически %1$s после повторных сбоев движка; если выключить, автоматически больше не включится.</string>
     <string name="engine_version">Версия движка</string>
     <string name="title_group">Названия диалогов</string>
     <string name="title_auto">Создавать названия автоматически</string>
@@ -1102,4 +1118,11 @@
     <string name="ds_prices">Цены моделей</string>
     <string name="ds_prices_unset">Не заданы</string>
     <string name="ds_prices_desc">Для оценки стоимости разговора (Расход): перенесите их со страницы официальных цен. Запросы не меняются.</string>
+    <!-- Chat images (#102) -->
+    <string name="image">Изображение</string>
+    <string name="image_failed">%1$s: не удалось загрузить. Нажмите, чтобы повторить</string>
+    <string name="image_unavailable">Изображение нельзя показать %1$s</string>
+    <string name="image_remote">Изображение находится на удалённом компьютере (%1$s), на телефоне его не показать</string>
+    <string name="image_saved">Сохранено в %1$s</string>
+    <string name="image_save_failed">Не удалось сохранить изображение</string>
 </resources>

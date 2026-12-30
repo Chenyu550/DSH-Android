@@ -25,6 +25,7 @@ object EngineDiagnostics {
     private const val TAG = "EngineDiagnostics"
     private const val KEEP_LOGS = 3
     private const val KEEP_EXITS = 3
+    private const val KEEP_CRASH_TIMES = 16
 
     fun logsDir(context: Context) = File(context.filesDir, "logs").apply { mkdirs() }
     fun currentLog(context: Context) = File(logsDir(context), "engine.log")
@@ -64,7 +65,8 @@ object EngineDiagnostics {
     /**
      * Imports `:engine` exit reasons recorded by the system since the last call. Safe to call from
      * any thread. Returns how many of them were native crashes (SIGSEGV / SIGBUS / SIGILL: what a
-     * V8 JIT fault looks like, #66).
+     * V8 JIT fault looks like, #66); their exit times are kept for [nativeCrashesSince], whichever
+     * caller imported them.
      */
     @Synchronized fun collectExitInfo(context: Context): Int {
         if (Build.VERSION.SDK_INT < 30) return 0
@@ -77,12 +79,22 @@ object EngineDiagnostics {
             val fresh = am.getHistoricalProcessExitReasons(context.packageName, 0, 16)
                 .filter { it.processName == engine && it.timestamp > seen }
                 .sortedBy { it.timestamp }
-            val crashes = fresh.count { save(dir, it) && isNativeCrash(it.reason, it.status) }
+            val crashes = fresh.filter { save(dir, it) && isNativeCrash(it.reason, it.status) }.map { it.timestamp }
+            if (crashes.isNotEmpty()) crashTimes(dir).let { f -> f.writeText(mergeCrashTimes(readCrashTimes(f), crashes).joinToString("\n")) }
             fresh.maxOfOrNull { it.timestamp }?.let { marker.writeText(it.toString()) }
             prune(dir)
-            crashes
+            crashes.size
         }.onFailure { Log.w(TAG, "exit info unavailable", it) }.getOrDefault(0)
     }
+
+    /** Native engine crashes whose exit time is at or after [since] (epoch ms), from every import so far. */
+    fun nativeCrashesSince(context: Context, since: Long): Int = readCrashTimes(crashTimes(logsDir(context))).count { it >= since }
+
+    private fun crashTimes(dir: File) = File(dir, ".native-crashes")
+    private fun readCrashTimes(f: File): List<Long> = runCatching { f.readLines().mapNotNull { it.trim().toLongOrNull() } }.getOrDefault(emptyList())
+
+    /** Known crash times plus new ones, sorted, the last [KEEP_CRASH_TIMES] kept. */
+    internal fun mergeCrashTimes(old: List<Long>, new: List<Long>): List<Long> = (old + new).distinct().sorted().takeLast(KEEP_CRASH_TIMES)
 
     /** A crash signal of the native code itself (not a kill): SIGILL 4, SIGBUS 7, SIGSEGV 11. */
     internal fun isNativeCrash(reason: Int, status: Int) =

@@ -106,6 +106,7 @@
 
         <activity
             android:name=".MainActivity"
+            android:configChanges="orientation|screenSize|smallestScreenSize|screenLayout|density"
             android:exported="true"
             android:launchMode="singleTask"
             android:theme="@style/Theme.Dsh.Splash"
@@ -169,6 +170,7 @@
 
         <activity
             android:name=".feature.quick.QuickActivity"
+            android:configChanges="orientation|screenSize|smallestScreenSize|screenLayout|density"
             android:exported="true"
             android:excludeFromRecents="true"
             android:launchMode="singleInstance"

@@ -14,6 +14,7 @@ import io.github.jackwener.dsh.core.account.AccountRepository
 import io.github.jackwener.dsh.core.capability.CapabilityHub
 import io.github.jackwener.dsh.core.data.SecretStore
 import io.github.jackwener.dsh.core.data.SettingsRepository
+import io.github.jackwener.dsh.core.provider.EngineCatalog
 import io.github.jackwener.dsh.core.provider.ReasoningLevels
 import io.github.jackwener.dsh.core.provider.renderProfilePatch
 import io.github.jackwener.dsh.core.session.SessionModel
@@ -65,7 +66,8 @@ class EngineBackgroundStartException(cause: Throwable) : Exception("foreground s
  * one (`initialize`) is the default; each conversation sends its own (`android/session/model`, #53).
  */
 data class EngineRoute(val provider: String, val model: String, val effort: String) {
-    val isDeepSeek: Boolean get() = provider.startsWith("deepseek-")
+    /** The engine's own DeepSeek routes only: a plugin's route id is not the app's to interpret. */
+    val isDeepSeek: Boolean get() = provider in EngineManager.DEEPSEEK_ROUTES
 }
 
 /** The selected third-party route could not be initialized (engine fell back to DeepSeek). */
@@ -117,6 +119,21 @@ class EngineManager @Inject constructor(
     private val _route = MutableStateFlow<EngineRoute?>(null)
     /** Route of the running engine (null while stopped). A settings change that differs waits until no run is active. */
     val route: StateFlow<EngineRoute?> = _route.asStateFlow()
+    private val _catalog = MutableStateFlow(EngineCatalog.Empty)
+    /**
+     * The engine's model directory (`android/models/list`, plugin-guard): the provider routes plugins register in
+     * the engine, with the models each lists. Empty until this process's engine answers, then the last answer
+     * ([catalog] reads it, and [io.github.jackwener.dsh.core.data.SettingsRepository] keeps a copy).
+     */
+    val catalogFlow: StateFlow<EngineCatalog> = _catalog.asStateFlow()
+
+    init {
+        // The picker shows what the last start answered before this process asks the engine again.
+        scope.launch {
+            val stored = runCatching { settings.current().engineCatalog }.getOrNull() ?: return@launch
+            if (_catalog.value.isEmpty) _catalog.value = stored
+        }
+    }
     private var activeRoute: EngineRoute?
         get() = _route.value
         set(v) { _route.value = v }
@@ -128,8 +145,6 @@ class EngineManager @Inject constructor(
     @Volatile private var startedProxy: EngineProxy.Proxy? = null
     /** 兼容模式 / 引擎启动参数 the running engine started with (#66). */
     @Volatile private var startedNodeOptions: String = ""
-    /** Native crashes (SIGSEGV…) of recent engine processes, for 兼容模式's automatic switch (#66). */
-    private val nativeCrashes = ArrayDeque<Long>()
     /** Whether an SDK session was opened in this generation (then a route change needs a restart). */
     @Volatile private var sessionsOpened = false
     private var death: CompletableDeferred<Unit>? = null
@@ -144,6 +159,26 @@ class EngineManager @Inject constructor(
     /** The default model's route (`initialize`; conversations send their own, [sessionRoute]). */
     private fun wantedRoute(st: io.github.jackwener.dsh.core.data.Settings, hasKey: Boolean): EngineRoute =
         SessionModels.route(SessionModels.default(st), st, engineReasoning ?: st.reasoningCatalog, deepSeekRoute(hasKey))
+
+    /**
+     * The model directory to resolve and list with: what this process's engine answered, else what the last
+     * start stored. A conversation saved on a plugin's model must not read as gone before the first answer.
+     */
+    fun catalog(st: io.github.jackwener.dsh.core.data.Settings): EngineCatalog = EngineCatalog.effective(_catalog.value, st.engineCatalog)
+
+    /** Removes a deleted app provider from the in-memory engine catalog so it never reappears as a plugin route (#97). */
+    fun forgetCatalogProvider(id: String) {
+        _catalog.value = EngineCatalog(_catalog.value.providers.filterNot { it.id == id })
+    }
+
+    /**
+     * Ask the engine for its model directory now (the composer's model menu opened): a plugin's catalog changes
+     * from day to day, so the menu does not trust an answer from an earlier start. Nothing while stopped.
+     */
+    fun refreshModels() {
+        val peer = sdkIfReady() ?: return
+        scope.launch { refreshCatalog(peer) }
+    }
 
     /** The engine route of one conversation's model (#53; an available one, see SessionModels.resolve). */
     suspend fun sessionRoute(m: SessionModel): EngineRoute {
@@ -283,10 +318,32 @@ class EngineManager @Inject constructor(
         runCatching { settings.setReasoningCatalog(catalog) }.onFailure { Log.w(TAG, "could not store reasoning levels", it) }
     }
 
-    private suspend fun startLocked(st: io.github.jackwener.dsh.core.data.Settings, hasKey: Boolean): JsonRpcPeer {
+    /**
+     * Ask the engine for its model directory (`android/models/list`, plugin-guard; ENGINE-CONTRACT §2) and keep
+     * it: the composer lists the models plugins provide (no app-side provider entry, no hand-written ids), and a
+     * conversation saved on one stays available. Unanswered (a timeout, an engine without the method) keeps the
+     * stored directory.
+     */
+    private suspend fun refreshCatalog(peer: JsonRpcPeer) {
+        val result = runCatching { withTimeout(30_000) { peer.request("android/models/list") } }
+            .onFailure { Log.w(TAG, "android/models/list unavailable", it) }.getOrNull() ?: return
+        val catalog = EngineCatalog.parse(result) ?: return
+        // A retired generation's answer describes providers that process no longer has.
+        if (sdk !== peer) return
+        _catalog.value = catalog
+        runCatching { settings.setEngineCatalog(catalog) }.onFailure { Log.w(TAG, "could not store the engine's models", it) }
+    }
+
+    private suspend fun startLocked(initialSettings: io.github.jackwener.dsh.core.data.Settings, hasKey: Boolean): JsonRpcPeer {
         _state.value = EngineState.Starting
         val t0 = System.currentTimeMillis()
         val gen = generation + 1
+        // After a recent crash, collect exit records before computing Node options so auto compat mode (#66)
+        // applies BEFORE retry #3 instead of racing the backoff timer.
+        val st = if (restarts.recentFailures > 0) {
+            runCatching { collectExits() }
+            settings.current()
+        } else initialSettings
         try {
             var service = bind(gen, st.engineKeepAlive)
             if (runCatching { service.isRunning() }.getOrDefault(false)) {
@@ -348,6 +405,8 @@ class EngineManager @Inject constructor(
             })
             startupMillis = System.currentTimeMillis() - t0
             _state.value = EngineState.Ready
+            // Not awaited: the directory feeds the picker and route resolution, not this start's `initialize`.
+            scope.launch { refreshCatalog(peer) }
             // bind = :engine process + service up (Android); boot = Node + dsh until account/state answers.
             Log.i(TAG, "engine gen $gen ready in ${startupMillis}ms (bind ${tBound - t0}, boot ${tBooted - tBound}, initialize ${System.currentTimeMillis() - tBooted})")
             scope.launch { delay(RestartPolicy.STABLE_MS); if (generation == gen && sdk === peer) restarts.recordHealthy() }
@@ -359,6 +418,8 @@ class EngineManager @Inject constructor(
             val detail = engineLogTail()
             teardown(gen)
             killEngineProcess()
+            // Capture startup native crashes (before sdk/generation were published, #66) for compat auto-switch.
+            scope.launch { delay(2_000); runCatching { collectExits() } }
             _state.value = EngineState.Failed(listOfNotNull(e.message ?: e.javaClass.simpleName, detail).joinToString("\n"))
             throw EngineStartException(e.message ?: e.javaClass.simpleName, detail, e)
         }
@@ -368,11 +429,27 @@ class EngineManager @Inject constructor(
         EngineDiagnostics.logTail(context, 600)
     }.getOrNull()
 
-    /** Called when there is no running work; stops the engine after [IDLE_MS] (never with 引擎常驻). */
+    private val holds = java.util.concurrent.atomic.AtomicInteger()
+
+    /**
+     * Something on screen uses the engine (an open plugin panel, #103): no idle stop until the returned
+     * release runs; then the usual idle timer starts when nothing runs.
+     */
+    fun hold(): () -> Unit {
+        holds.incrementAndGet()
+        idleJob?.cancel()
+        val released = java.util.concurrent.atomic.AtomicBoolean()
+        return {
+            if (released.compareAndSet(false, true) && holds.decrementAndGet() == 0 && _state.value == EngineState.Ready && !sessions.get().hasRunning(null)) scheduleIdleShutdown()
+        }
+    }
+
+    /** Called when there is no running work; stops the engine after [IDLE_MS] (never with 引擎常驻 or while [hold]). */
     override fun scheduleIdleShutdown() {
         idleJob?.cancel()
         idleJob = scope.launch {
             delay(IDLE_MS)
+            if (holds.get() > 0) return@launch
             if (!EngineKeepAlive.mayStopWhenIdle(settings.current().engineKeepAlive, sessions.get().hasRunning(null), account.get().busy)) return@launch
             stop()
         }
@@ -454,28 +531,26 @@ class EngineManager @Inject constructor(
             // 引擎常驻: come back after the same backoff even when no conversation was running.
             if (retryInMs != null) scope.launch { delay(retryInMs); keepAlive() }
             delay(2_000) // let the system record the exit reason
-            noteNativeCrashes(EngineDiagnostics.collectExitInfo(context))
+            collectExits()
         }
     }
 
     /**
-     * 兼容模式, automatic (#66): V8's JIT crashing on a device (Android 16 + PAC: a bare SIGSEGV
-     * right after a start, two or three in a row) leaves no stack to fix; `--jitless` is the known
-     * way around it. After [JIT_CRASHES] native crashes within [RestartPolicy.WINDOW_MS] the next
-     * start runs without the JIT, unless the user has chosen either way (设置 → 关于 shows it).
+     * Imports the engine's exit records (EngineDiagnostics) and applies 兼容模式's automatic switch
+     * (#66): after [JIT_CRASHES] native crashes (a bare SIGSEGV, two or three in a row right after a
+     * start) within the last [RestartPolicy.WINDOW_MS] the next start runs without JS JIT code
+     * (EngineRuntimeEnv.COMPAT_OPTIONS), unless the user has chosen either way (设置 → 关于 shows it).
+     * Every reader of the records goes through here (app start, the doctor, an engine death), so no
+     * crash is imported without being counted.
      */
-    private suspend fun noteNativeCrashes(count: Int) {
-        if (count <= 0) return
-        val now = android.os.SystemClock.elapsedRealtime()
-        val recent = synchronized(nativeCrashes) {
-            repeat(count) { nativeCrashes.addLast(now) }
-            while (nativeCrashes.isNotEmpty() && nativeCrashes.first() < now - RestartPolicy.WINDOW_MS) nativeCrashes.removeFirst()
-            nativeCrashes.size
-        }
+    suspend fun collectExits() {
+        withContext(Dispatchers.IO) { EngineDiagnostics.collectExitInfo(context) }
         val st = settings.current()
-        if (recent < JIT_CRASHES || st.engineJitless != null || st.engineJitlessOn) return
-        Log.w(TAG, "$recent native engine crashes: turning on 兼容模式 (--jitless)")
-        settings.setEngineJitlessAuto(System.currentTimeMillis())
+        if (st.engineCompat != null || st.engineCompatOn) return
+        val recent = EngineDiagnostics.nativeCrashesSince(context, System.currentTimeMillis() - RestartPolicy.WINDOW_MS)
+        if (recent < JIT_CRASHES) return
+        Log.w(TAG, "$recent native engine crashes: turning on 兼容模式")
+        settings.setEngineCompatAuto(System.currentTimeMillis())
     }
 
     private fun teardown(retire: Int) {
@@ -573,8 +648,14 @@ class EngineManager @Inject constructor(
     private fun Bundle.pfd(key: String): ParcelFileDescriptor =
         @Suppress("DEPRECATION") (getParcelable<ParcelFileDescriptor>(key) ?: error("missing $key"))
 
-    private companion object {
-        const val TAG = "EngineManager"
+    companion object {
+        /**
+         * The DeepSeek routes the engine registers: the app lists those from its own models, never from the
+         * engine's directory (which includes them, see [EngineCatalog]).
+         */
+        val DEEPSEEK_ROUTES = setOf("deepseek-official", "deepseek-account")
+
+        private const val TAG = "EngineManager"
         const val IDLE_MS = 5 * 60_000L
         /** Native crashes within RestartPolicy.WINDOW_MS that turn 兼容模式 on (#66: they come in bursts of 2–3 at a start). */
         const val JIT_CRASHES = 2

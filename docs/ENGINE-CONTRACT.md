@@ -172,6 +172,15 @@ an offset past its log (`LogSeqs`), never treating a seq as a cross-generation i
   `efforts: []` = no reasoning control. Works before `initialize`. The app sends it after every engine start for all
   enabled third-party models and stores the answer; the composer's 推理强度 section lists exactly these levels plus
   默认 (none when `efforts` is empty or the engine has not answered yet).
+- `android/models/list` → `{ providers: [{ id, name?, models: [{ id, name?, description?, inputModalities? }] }] }` (plugin-guard,
+  `engine-models.js`; #97): every provider route registered in dsh's `llm` service, in registration order, with what
+  its adapter lists now (`llm.listModels`, asked in parallel, 20 s per route; a route that cannot list answers
+  `models: []`). Includes the DeepSeek routes and the app's own providers; the app shows only the others (routes a
+  plugin registered with `registerAdapter` / `registerModelDiscovery`) as read-only sections after its own providers.
+  Asked after every engine start (not awaited) and whenever the model menu opens; the last answer is stored
+  (`Settings.engineCatalog`). For a route with no app provider entry the directory decides availability: listed =
+  available, route listed without the model = gone (the conversation falls back), no answer / `models: []` = unknown,
+  kept. Such a model is routed by `android/session/model` with no effort; it gets images unless its `inputModalities` omit `image`.
 - `session/prompt`, `session/resume`, `shutdown`. There is no per-session cancel: stopping a run stops the engine.
   `session/prompt` creates a session the process does not have open; one stored by an earlier engine process must be
   `session/resume`d first (the app does that once per generation for a conversation with logged engine events),
@@ -274,8 +283,8 @@ an offset past its log (`LogSeqs`), never treating a seq as a cross-generation i
 - Approval friction (plugin-guard, before anything reaches the app): read-only shell commands (`ls`, `cat`, `grep`,
   `getprop`, `dumpsys`, `settings get`, `pm list`, … with no output redirect; hardline-parsed) run without asking in
   every mode; `write`/`edit` inside `HOME`/`TMPDIR` run without asking unless the mode is 仅可查看 or unknown; a
-  `sensitive` device tool asks once per conversation (after one `allowed-once`, later calls of that tool in the same
-  root session run directly; the `reason` says so). `dangerous` tools always ask.
+  `sensitive` device tool runs without asking in a conversation unless the mode is 仅可查看 (then it is refused).
+  `dangerous` tools always ask.
 - What reaches the app is answered by the conversation's mode (`SessionStore.approve`): `read-only` rejects,
   `danger-full-access` allows everything but `dangerous`, `workspace-write` shows a card (允许一次 / 本会话允许 / 拒绝).
   本会话允许 is app-side: later requests for that tool in the same root session are answered `allowed-once` without a
@@ -416,7 +425,7 @@ them schemas. plugin-mode (`deferred.js`) therefore loads definitions on demand,
 ### 2.6 Extensions — `@dsh-android/plugin-extensions`
 
 Plugins, skills and MCP servers: `android/ext/*` methods and `android.ext.*` notifications, specified in
-[`PLUGINS-CONTRACT.md`](PLUGINS-CONTRACT.md) §3–§5.
+[`PLUGINS-CONTRACT.md`](PLUGINS-CONTRACT.md) §3–§5. Plugin panels (native pages a plugin declares): §2.9.
 
 ### 2.7 Turn ends and continuation — `@dsh-android/plugin-guard` (`continuation.js`, #37)
 
@@ -441,6 +450,127 @@ started while the session is idle, which the app showed as the run ending; long 
   record (older engine) a `completed` turn whose todo list has open items counts as `pending_work`. 继续 logs an
   `app/notice { kind: "user_continue" }` and sends an app prompt (`[DSH] …`, do not repeat what succeeded); the
   continuation turn folds into the ended one. The nudge shows as a notice inside the turn.
+
+### 2.8 Plugin "/" commands — `session/query` (patch 25) and `android/ext/commands` (#100)
+
+A third-party plugin registers human commands in dsh's command registry (`ctx.commands.register({ name, description,
+input?: { hint }, handler })`, e.g. dsh-rewind's `/rewind`). dsh's own composers run a typed `/name …` line through
+the registry instead of sending it to the model; the phone does the same.
+
+- **Listing.** `android/ext/commands` → `{ commands: [{ name, description, hint?, plugin }] }` (plugin-extensions): the
+  global registrations whose Loader row belongs to a third-party bundle (js patch 19 `commands.ownerOf`), so dsh's own
+  commands (`compact`, `plan`, `goal`, `permission`, `feedback`, `export`) are never listed. The same list is pushed as
+  `android.ext.commands { commands }` after every boot and whenever the registry changes (debounced 200 ms). The app
+  keeps the last one (`ExtensionsStore.commands`) and asks again when the composer's "/" list opens on a running engine.
+  The list shows them after the app's own commands as `/name` with description, input hint and plugin; picking one
+  writes `/name ` (with a space when it takes input) into the draft.
+- **Running.** A sent draft whose first word is `/name` of a listed command (dsh's `parseCommand`: lowercase
+  `[a-z][a-z0-9_-]*`, then the end or whitespace; a name the last list lacks is checked with the engine first, starting
+  it if needed) goes to `session/query { sessionId, contentBlocks }` at once — not queued behind a running turn, never
+  steered — after the conversation's preset, mode, model and pending working directory, as for a prompt. Stock dsh's
+  `session/query` routes only `compact` / `permission` / `plan` / `goal`; **patch 25** routes any definition that is not
+  first-party as typed (`/name` + its raw input). The answer is `{ kind: 'command', execution: { commandId, result:
+  { kind: 'success' | 'error', text? } } }`; a handler that throws is a JSON-RPC error (dsh still logs its
+  `command/done` error). Everything else — an unknown `/word`, a path like `/sdcard/a.txt`, any other text — stays a
+  `session/prompt`. A computer's dsh (§5) has no `android/ext`: nothing is routed there.
+- **Log.** dsh appends log-only `command/run { commandId, name, args?, source }` and `command/done { commandId, kind,
+  text?, sourceEventSeq? }` (no turn; the model never sees them) and notifies `session.query.completed { sessionId,
+  commandId, finishReason, finalResponse }` (ignored by the app). The conversation shows each command as its own entry
+  — the line as typed, then 正在执行 / 已执行 / 执行失败 and the plugin's text verbatim — after the turn it was sent
+  during. A failure before the engine ran it (engine start, no model) is an app record `app/command { line, error }`
+  shown the same way.
+- **What a command changes** arrives as ordinary events. A rewind (dsh-rewind-plugin, dsh-purge-community, …)
+  appends an **empty** `user/message` or `assistant/message` whose `surfaceOp` is `{ op: 'replace', startSeq, endSeq }`:
+  the model no longer sees that range, and the conversation hides it (`Surface.removed`): the events from `startSeq`
+  (plus the `turn/start` / inbox entry that opened its turn) up to the marker, except later commands (the rewind's own
+  `command/run`). A replacement with content (a compaction summary, a pruned tool result) hides nothing. The app keeps
+  `startSeq` / `endSeq` in log seqs (shifted by the generation's `LogSeqs` offset). Usage of hidden replies still
+  counts. dsh-rewind 0.11.x (`{ op, start, end }`, `session.events`) predates dsh 0.2.2 and fails there with its own error.
+
+### 2.9 Plugin panels — `androidPanel` and `android/ext/page/*` (#103)
+
+A plugin's native page: the plugin declares pages at run time and renders each one as a tree of a closed set of
+controls; the app draws it in its own style (no WebView, no plugin code in the app). Scope ("route A"): status,
+switches, lists and summaries — not charts, graphs, diffs or wizards; those stay web-only. The author's side (service
+API, complete example) is [`PLUGINS-CONTRACT.md`](PLUGINS-CONTRACT.md) §9; implementation `plugin-extensions/panel.js`.
+
+**Declaring.** The android-extensions row provides the service `androidPanel`; `ctx.androidPanel.page({ id, title, icon?,
+entry, render, action? })` registers a page as an effect of the **calling plugin's ctx** (cordis hands the service the
+caller's context): it goes when that plugin stops, reloads or is removed, and its actions reach only its own handlers —
+no separate owner table. The host prefixes the id with the plugin's package: `dsh-mnemon` + `status` →
+`dsh-mnemon.status`. `entry`: `plugin-detail` (a row on the plugin's detail page), `sidebar` (also a row in the
+conversation drawer's 插件面板 group), `none` (reached only through another page's link). It returns a handle:
+`handle.refresh()`, `handle.dispose()` (the handle itself is a disposer).
+
+**Methods** (App → engine, patch 10; work before `initialize`):
+
+| Method | Params → result |
+|---|---|
+| `android/ext/page/list` | `{}` → `{pages: {id, plugin, title: LocalizedText, icon?, entry}[]}` (`plugin`: the bundle, as in `android/ext/list`) |
+| `android/ext/page/open` | `{pageId}` → the first frame `{pageId, revision, tree}` (or an error frame, below), and pushes start; `{error: UserError}` (`panel-unknown-page`) when no such page is registered |
+| `android/ext/page/close` | `{pageId}` → `{}`: pushes stop (opens are counted; the app closes each one it made) |
+| `android/ext/action` | `{pageId, nodeId, event, value}` → `{}` or `{error: UserError}` (shown as a snackbar): `panel-unknown-page`, `panel-unknown-node` (not a node / event of the page's last frame), `panel-rate-limited`, `panel-refused` (the plugin returned `{error: 'text'}`: `message` is its text), `panel-failed` (it threw or took > 30 s) |
+
+**Notifications** (engine → App): `android.ext.page {pageId, revision, tree, truncated?}` — a new frame of an **open**
+page; `{pageId, revision, error}` — its render failed; `{pageId, revision, gone: true}` — the plugin stopped while the
+page was open. `android.ext.pages {pages}` — the list changed (200 ms debounce). Frames are whole trees (no partial
+updates: a tree has at most 512 nodes). Pushes come from `handle.refresh()` and after every action (the host re-renders
+once an action settles, so a refused switch flips back). Refreshes are coalesced to **≤ 4 frames/s per page**: the ones
+in between merge into the next frame, none is lost. `revision` grows per page within one engine process; the app drops
+a frame not newer than the one on screen (a push and the `page/open` answer may cross) and starts over after an engine
+restart.
+
+**Tree.** Each node is `{type, id?, enabled?, …}`; texts are `LocalizedText` (string or `{tag: text}`); a bare string is
+a `Text`. Handlers are `{event, value?}` or just the event string; a control sends `value` = its own (switch: boolean,
+input: string, choice: string, or string[] when `multiple`), a button / list item its handler's `value` (or null).
+
+| type | fields | app |
+|---|---|---|
+| `Column` / `Row` | `children` | vertical stack / wrapping row; consecutive `ListItem` / `Switch` outside a card share one card |
+| `Card` | `title?`, `children` | settings card with a group title |
+| `Text` | `text`, `style?: 'title' \| 'body' \| 'caption'` | |
+| `Markdown` | `markdown` | `DshMarkdown` (links, code, tables, math) |
+| `Image` | `url` (http(s), `file:` or an absolute path in app storage) or `attachment` (`sha256:…` dsh attachment id), `alt?`, `width?`, `height?` | the chat's image (#102): sized from its pixels, tap to view; anything else becomes a caption with `alt` |
+| `ListItem` | `title`, `subtitle?`, `trailing?`, `onClick?`, `page?` | settings row; `page` (one of the plugin's own page ids, resolved by the host) opens that page in the app's navigation stack without a round trip |
+| `Switch` | `title?`, `subtitle?`, `checked`, `onChange` | row with a switch |
+| `Input` | `title?`, `value`, `placeholder?`, `secret?`, `multiline?`, `onChange` | text field; sent 0.6 s after typing pauses and before any other action of the page; a `secret` input's value is never sent to the app (`filled: true` instead) |
+| `Choice` | `title?`, `options: (string \| {value, label})[]` (≤ 64), `selected`, `multiple?`, `onChange` | segmented (≤ 4), menu, or checkboxes when `multiple` |
+| `Button` | `text`, `variant?: 'primary' \| 'secondary' \| 'danger' \| 'ghost'`, `onClick` | |
+| `Progress` | `value?` (0..1; absent = indeterminate), `text?` | |
+
+Anything else is shown as the text "unsupported: <type>" (its children dropped); unknown fields and non-enum styles
+are dropped. Interactive nodes without an `id` get one (`~1`, …). No layout, colours, sizes or scripts. No links into the
+app's own pages (e.g. its provider settings): a plugin says in words where to go.
+
+**Limits** (engine, and again in the app): 512 nodes (the rest is cut, `truncated: true`, the app says so below the
+page), depth 16 (deeper containers show "…"), 8192 characters per text, 64 choice options; render 5 s, action 30 s;
+**≤ 16 actions/s per page** (`panel-rate-limited`). A render that throws, hangs or returns no node is an error frame
+`{error: panel-failed}`; nothing a plugin does here reaches the SDK server as a failure.
+
+**App.** `PanelStore` keeps the page list (cached on disk, so the drawer shows the 插件面板 group before the engine runs;
+asked again whenever the engine is up, then pushed). The plugin detail page lists its pages (`entry` ≠ `none`) under
+面板; the drawer lists `sidebar` pages. Each page is a navigation destination (`PanelRoute(pageId)`), so page links
+build an ordinary back stack. While a panel is on screen the engine is held from its idle stop (`EngineManager.hold`);
+a panel opened with the engine stopped starts it. States: loading; engine restarting (the last tree stays, dimmed and
+inert, and the page is opened again when the engine is back); error frame / unreachable engine (message + 重试); gone
+(the plugin stopped — the page reopens by itself when the plugin registers it again, e.g. after a live reload).
+
+```jsonc
+// → android/ext/page/open
+{ "pageId": "dsh-mnemon.status" }
+// ← first frame
+{ "pageId": "dsh-mnemon.status", "revision": 1, "tree": { "type": "Column", "children": [
+  { "type": "Text", "text": "记忆系统", "style": "title" },
+  { "type": "Card", "title": "引擎", "children": [
+    { "type": "Text", "text": "v0.5.2 · healthy" },
+    { "type": "Switch", "id": "auto", "title": "自动记忆", "checked": true, "onChange": { "event": "auto" } } ] },
+  { "type": "Card", "title": "浏览", "children": [
+    { "type": "ListItem", "title": "运行时记忆", "subtitle": "USER.md / MEMORY.md", "page": "dsh-mnemon.runtime" } ] } ] } }
+// → android/ext/action
+{ "pageId": "dsh-mnemon.status", "nodeId": "auto", "event": "auto", "value": false }
+// ← {}            then, pushed:
+{ "method": "android.ext.page", "params": { "pageId": "dsh-mnemon.status", "revision": 2, "tree": { … "checked": false … } } }
+```
 
 ## 3. Capability channel (`DSH_BRIDGE_FD`)
 
@@ -545,7 +675,7 @@ later, or send an SMS twice after a retry). The rules:
   rows (browser connection, uploads, workspaces, file references, `present`) and experimental bundles; shell →
   `/system/bin/sh`; DeepSeek web search on, through DeepSeek Messages search on every route (`web.searchProvider:
   deepseek-official`; dsh 0.2.2's default for non-DeepSeek routes is the per-search-billed DeepSeek Search API).
-- `patches/`: platform `android` support (flock loader → `DSH_NATIVE_DIR`, require-builtin → `--expose-internals`), `bash -c` → `/system/bin/sh -c`, attachment hard-link → copy fallback, ripgrep path → `PATH`, android profile template, sharp wasm, SDK extension methods, SDK prompt time zone, SDK prompt steer, tool/command owners, plugin-market fetch hook; sandbox chain: none on android (approval-only). node-pty is not patched (no terminal row is mounted; `libdsh_pty.so` is unused).
+- `patches/`: platform `android` support (flock loader → `DSH_NATIVE_DIR`, require-builtin → `--expose-internals`), `bash -c` → `/system/bin/sh -c`, attachment hard-link → copy fallback, ripgrep path → `PATH`, android profile template, sharp wasm, SDK extension methods, SDK prompt time zone, SDK prompt steer, SDK query routing of plugin commands, tool/command owners, plugin-market fetch hook; sandbox chain: none on android (approval-only). node-pty is not patched (no terminal row is mounted; `libdsh_pty.so` is unused).
 
 ## 5. Remote mode: a computer's dsh over SSH (#51)
 

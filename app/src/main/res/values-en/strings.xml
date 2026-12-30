@@ -128,6 +128,7 @@
     <string name="queue_edit">Edit queued message</string>
     <string name="queue_delete">Delete queued message</string>
     <string name="queue_steer">Steer</string>
+    <string name="queue_to_front">Move to front</string>
     <string name="steer_pending">Pending: the agent sees it at its next step</string>
     <string name="todos">To-dos</string>
     <string name="todos_all_done">All done</string>
@@ -149,11 +150,17 @@
     <string name="translation_err_other">Translation failed: %1$s</string>
     <string name="inspect">Inspect</string>
     <string name="copied">Copied</string>
+    <string name="math_copy">Copy formula</string>
     <string name="screenshot">Screenshot</string>
     <string name="images_n">Images ×%1$d</string>
     <string name="files_n">Files ×%1$d</string>
     <string name="turn_done_in">Completed in %1$s</string>
     <string name="turn_done">Completed</string>
+    <!-- A plugin's "/" command in the conversation (#100) -->
+    <string name="command_running">Running</string>
+    <string name="command_done">Done</string>
+    <string name="command_failed">Failed</string>
+    <string name="slash_plugin_command">Plugin %1$s</string>
     <string name="turn_failed">This turn failed</string>
     <string name="turn_stopped">Stopped</string>
     <string name="turn_steered">Before your message</string>
@@ -509,6 +516,11 @@
     <string name="floating_ball_desc">Tap to summon DSH over any app, long-press to speak a task, double-tap to send it the current screen</string>
     <string name="ball_status_setting">Show status while working</string>
     <string name="ball_status_setting_desc">Shows what the agent is doing next to the ball; the screen edges light up while it operates your screen</string>
+    <string name="ball_size_setting">Floating ball size</string>
+    <string name="ball_size_setting_desc">Scales the ball and the status text beside it together</string>
+    <string name="ball_size_small">Small</string>
+    <string name="ball_size_medium">Medium</string>
+    <string name="ball_size_large">Large</string>
     <string name="default_assistant">Set as default assistant</string>
     <string name="default_assistant_desc">Summon with the power button or gesture, with the current page as context</string>
     <string name="key_connected">Connected</string>
@@ -743,6 +755,10 @@
     <string name="web_blocked_title">Google sign-in is not allowed in the app</string>
     <string name="web_blocked_desc">Google does not allow signing in from a page inside an app. Sign in with your browser instead; DSH opens again when you are done.</string>
     <string name="web_no_browser">No browser available. Signing in inside the app instead.</string>
+    <string name="web_open_in_browser">Open in browser</string>
+    <string name="web_app_unavailable">Couldn\'t open the app for this link; it may not be installed. You can also open this page in your browser with the globe icon at the top right.</string>
+    <string name="web_app_unavailable_short">Couldn\'t open the app for this link; it may not be installed.</string>
+    <string name="web_browser_unavailable">No browser available.</string>
     <string name="prov_group">Third-party providers</string>
     <string name="prov_group_desc">OpenAI-compatible endpoints. API keys are encrypted on this device and only handed to the engine to call the model.</string>
     <string name="prov_add">Add provider</string>
@@ -992,10 +1008,10 @@
     <string name="set_engine_options">Engine launch options (advanced)</string>
     <string name="set_engine_options_desc">Extra Node startup flags, space-separated, e.g. --max-old-space-size=1024. An invalid flag can keep the engine from starting; saved flags apply when the idle engine restarts.</string>
     <string name="set_engine_options_none">None</string>
-    <string name="set_engine_options_refused">Not accepted: %1$s (flags that load code, open a debugger port or make Node do something other than run the engine)</string>
-    <string name="engine_jitless">Compatibility mode (no JIT)</string>
-    <string name="engine_jitless_desc">Turn on if the engine keeps crashing on this device (SIGSEGV, common on Android 16): V8 runs without its JIT compiler, more stable but slower, and features that need WebAssembly (such as image attachment processing) are unavailable. Applies when the idle engine restarts.</string>
-    <string name="engine_jitless_auto">Turned on automatically %1$s after repeated engine crashes; once you turn it off it stays off.</string>
+    <string name="set_engine_options_refused">Not accepted: %1$s (flags that load code, open a debugger port, make Node do something other than run the engine, or turn off WebAssembly)</string>
+    <string name="engine_compat">Compatibility mode (no JS JIT)</string>
+    <string name="engine_compat_desc">Turn on if the engine keeps crashing on this device (SIGSEGV): JavaScript is interpreted instead of compiled to machine code, more stable but slower; networking and image attachments keep working. Applies when the idle engine restarts.</string>
+    <string name="engine_compat_auto">Turned on automatically %1$s after repeated engine crashes; once you turn it off it stays off.</string>
     <string name="engine_version">Engine version</string>
     <string name="title_group">Conversation titles</string>
     <string name="title_auto">Auto-generate titles</string>
@@ -1104,4 +1120,11 @@
     <string name="ds_prices">Model prices</string>
     <string name="ds_prices_unset">Not set</string>
     <string name="ds_prices_desc">For the conversation\'s cost estimate (Usage): copy them from the official pricing page. Requests are unchanged.</string>
+    <!-- Chat images (#102) -->
+    <string name="image">Image</string>
+    <string name="image_failed">%1$s failed to load. Tap to retry</string>
+    <string name="image_unavailable">Image that can’t be shown %1$s</string>
+    <string name="image_remote">The image is on the remote computer (%1$s) and can’t be shown on the phone</string>
+    <string name="image_saved">Saved to %1$s</string>
+    <string name="image_save_failed">Could not save the image</string>
 </resources>

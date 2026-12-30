@@ -34,7 +34,7 @@ internal fun DshTable(content: String, node: ASTNode, style: TextStyle) {
         node.children.filter { it.type == GFMElementTypes.HEADER || it.type == GFMElementTypes.ROW }
             .map { r -> r.children.filter { it.type == GFMTokenTypes.CELL } }
     }
-    val cols = rows.firstOrNull()?.size ?: 0
+    val cols = (rows.firstOrNull()?.size ?: 0).coerceAtMost(64)
     if (cols == 0) return
     val header = style.copy(fontWeight = FontWeight(600))
     BoxWithConstraints(Modifier.fillMaxWidth().clip(Radius.md).background(c.bgModule)) {

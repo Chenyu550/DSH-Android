@@ -11,6 +11,9 @@ import androidx.core.content.FileProvider
 import dagger.hilt.android.qualifiers.ApplicationContext
 import io.github.jackwener.dsh.core.capability.ActivityLauncher
 import io.github.jackwener.dsh.core.capability.CallContext
+import io.github.jackwener.dsh.core.capability.Card
+import io.github.jackwener.dsh.core.capability.CardAction
+import io.github.jackwener.dsh.R
 import io.github.jackwener.dsh.core.capability.InvalidArgsException
 import io.github.jackwener.dsh.core.capability.Tool
 import io.github.jackwener.dsh.core.capability.ToolResult
@@ -74,7 +77,15 @@ class AppTools @Inject constructor(
                 val info = try { pm.getPackageInfo(p, PackageManager.GET_ACTIVITIES) } catch (e: PackageManager.NameNotFoundException) {
                     throw InvalidArgsException("Not installed: $p") }
                 val ai = info.applicationInfo!!
-                return ToolResult.text(buildString {
+                val date = { t: Long -> java.text.DateFormat.getDateInstance(java.text.DateFormat.MEDIUM).format(java.util.Date(t)) }
+                val card = Card.Facts(label(ai), listOf(
+                    Card.Fact(context.getString(R.string.card_app_package), p),
+                    Card.Fact(context.getString(R.string.card_app_version), info.versionName ?: "—"),
+                    Card.Fact(context.getString(R.string.card_app_installed), date(info.firstInstallTime)),
+                    Card.Fact(context.getString(R.string.card_app_updated), date(info.lastUpdateTime)),
+                    Card.Fact(context.getString(R.string.card_app_size), "${File(ai.sourceDir).length() / 1024 / 1024} MB"),
+                ))
+                return ToolResult.text(card = card, text = buildString {
                     appendLine("${label(ai)} ($p) ${info.versionName}")
                     appendLine("installed ${java.util.Date(info.firstInstallTime)}, updated ${java.util.Date(info.lastUpdateTime)}")
                     appendLine("apk ${File(ai.sourceDir).length() / 1024 / 1024} MB, system=${(ai.flags and ApplicationInfo.FLAG_SYSTEM) != 0}")
@@ -166,7 +177,11 @@ class AppTools @Inject constructor(
                     addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
                 }
                 val target = args.str("package")?.let { intent.setPackage(it) } ?: Intent.createChooser(intent, null)
-                return launcher.launchResult("Share sheet opened: ", target, expect = args.str("package"))
+                val pkg = args.str("package")
+                val what = (files.map { it.name } + listOfNotNull(args.str("text"))).joinToString("\n")
+                val r = launcher.launchResult("Share sheet opened: ", target, expect = pkg)
+                return if (!r.ok) r else r.withCard(Card.Message(pkg?.let { runCatching { label(pm.getApplicationInfo(it, 0)) }.getOrDefault(it) } ?: context.getString(R.string.card_share_sheet),
+                    what, context.getString(R.string.card_channel_share), "shared", pkg?.let { listOf(CardAction.Open("app:$it")) } ?: emptyList()))
             }
         },
     )

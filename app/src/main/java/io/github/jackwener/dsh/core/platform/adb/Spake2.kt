@@ -72,11 +72,13 @@ class Spake2 internal constructor(
 
 /** edwards25519 points in extended coordinates (X:Y:Z:T), x = X/Z, y = Y/Z, xy = T/Z. */
 internal object Ed25519 {
-    val P: BigInteger = BigInteger.TWO.pow(255) - BigInteger.valueOf(19)
-    val L: BigInteger = BigInteger.TWO.pow(252) + BigInteger("27742317777372353535851937790883648493")
+    // BigInteger.TWO was added in Android API 33 (minSdk = 29, wireless ADB starts at API 30).
+    private val TWO = BigInteger.valueOf(2)
+    val P: BigInteger = TWO.pow(255) - BigInteger.valueOf(19)
+    val L: BigInteger = TWO.pow(252) + BigInteger("27742317777372353535851937790883648493")
     private val D: BigInteger = BigInteger.valueOf(-121665).mod(P) * BigInteger.valueOf(121666).modInverse(P) % P
     private val D2 = D.shiftLeft(1).mod(P)
-    private val SQRT_M1: BigInteger = BigInteger.TWO.modPow((P - BigInteger.ONE).shiftRight(2), P)
+    private val SQRT_M1: BigInteger = TWO.modPow((P - BigInteger.ONE).shiftRight(2), P)
 
     class Point(val x: BigInteger, val y: BigInteger, val z: BigInteger, val t: BigInteger)
 

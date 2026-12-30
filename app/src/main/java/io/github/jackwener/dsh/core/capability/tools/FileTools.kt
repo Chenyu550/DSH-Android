@@ -8,6 +8,9 @@ import android.util.Base64
 import android.webkit.MimeTypeMap
 import dagger.hilt.android.qualifiers.ApplicationContext
 import io.github.jackwener.dsh.core.capability.CallContext
+import io.github.jackwener.dsh.core.capability.Card
+import io.github.jackwener.dsh.core.capability.CardAction
+import io.github.jackwener.dsh.R
 import io.github.jackwener.dsh.core.capability.InvalidArgsException
 import io.github.jackwener.dsh.core.capability.PermissionMissingException
 import io.github.jackwener.dsh.core.capability.Tool
@@ -92,6 +95,16 @@ class FileTools @Inject constructor(@ApplicationContext private val context: Con
     }
 
     private fun File.describe(): String = line(isDirectory, length(), lastModified(), path)
+
+    // ---- result cards (docs/RESULT-CARDS.md §5) ----
+    private fun item(dir: Boolean, size: Long, mtime: Long, path: String) = Card.Item(path.trimEnd('/').substringAfterLast('/') + if (dir) "/" else "",
+        listOfNotNull(if (dir) null else human(size), SimpleDateFormat("yyyy-MM-dd HH:mm", Locale.US).format(Date(mtime))).joinToString(" · "), CardAction.Open(path))
+    private fun File.item() = item(isDirectory, length(), lastModified(), path)
+    private fun ShellFiles.Row.item() = item(dir, size, mtime, path)
+    private fun listCard(title: String, items: List<Card.Item>, total: Int) = items.takeIf { it.isNotEmpty() }?.let { Card.Items(title, it, maxOf(total, it.size)) }
+    private fun mimeOf(f: File) = MimeTypeMap.getSingleton().getMimeTypeFromExtension(f.extension.lowercase())
+    private fun fileCard(f: File, size: Long?, created: Boolean, detail: String? = null) = Card.File(f.name, f.path, size, if (f.isDirectory) DIR_MIME else mimeOf(f), created, detail,
+        if (f.isDirectory) listOf(CardAction.Open(f.path)) else listOf(CardAction.Open(f.path), CardAction.Share(path = f.path)))
     private fun ShellFiles.Row.describe(): String = line(dir, size, mtime, path)
 
     /** A file for file_read: [open] streams it, [file] gives a local File (the file itself, or a cached copy). */
@@ -120,6 +133,7 @@ class FileTools @Inject constructor(@ApplicationContext private val context: Con
         /** Images and documents read through Shizuku are copied to the cache first; larger ones are refused. */
         const val MAX_SHELL_COPY = 64L shl 20
         const val PRIVATE_NOTE = " Android/data and Android/obb work too (through Shizuku on Android 11+)."
+        const val DIR_MIME = "inode/directory"
     }
 
     override val tools = listOf(
@@ -141,7 +155,7 @@ class FileTools @Inject constructor(@ApplicationContext private val context: Con
                     val total = r.total ?: r.rows.size
                     return@io ToolResult.text((if (r.rows.isEmpty()) "No files found." else
                         "$total match(es)${if (total > r.rows.size) ", showing ${r.rows.size}" else ""} (via Shizuku):\n" + r.rows.joinToString("\n") { it.describe() }) +
-                        (r.note?.let { "\n(note: $it)" } ?: ""))
+                        (r.note?.let { "\n(note: $it)" } ?: ""), listCard(searchTitle(args), r.rows.map { it.item() }, total))
                 }
                 val rg = File(context.filesDir, "bin/rg").path
                 val filters = mutableListOf("--hidden", "--no-messages", "-g", "!Android/data/**", "-g", "!Android/obb/**")
@@ -160,8 +174,11 @@ class FileTools @Inject constructor(@ApplicationContext private val context: Con
                 val shown = sorted.take(limit)
                 ToolResult.text((if (shown.isEmpty()) "No files found." else
                     "${files.size} match(es)${if (files.size > limit) ", showing $limit" else ""}:\n" + shown.joinToString("\n") { it.describe() }) +
-                    (problem?.let { "\n(note: $it)" } ?: ""))
+                    (problem?.let { "\n(note: $it)" } ?: ""), listCard(searchTitle(args), shown.map { it.item() }, files.size))
             }
+
+            private fun searchTitle(args: JsonObject) = context.getString(R.string.card_file_search,
+                listOfNotNull(args.str("name"), args.str("content")).joinToString(" · ").ifEmpty { args.str("dir") ?: root.path })
 
             /** Runs rg with a deadline; output is read on its own thread so a hung rg cannot block forever. */
             private suspend fun run(cmd: List<String>): Pair<List<File>, String?> {
@@ -197,7 +214,8 @@ class FileTools @Inject constructor(@ApplicationContext private val context: Con
                         (r.total ?: 0) > r.rows.size -> "\n…(${r.total!! - r.rows.size} more not shown; raise limit or use file_search)"
                         else -> ""
                     }
-                    return@io ToolResult.text(if (r.rows.isEmpty()) "(empty)" else r.rows.joinToString("\n") { it.describe() } + more)
+                    return@io ToolResult.text(if (r.rows.isEmpty()) "(empty)" else r.rows.joinToString("\n") { it.describe() } + more,
+                        listCard(dir.path, r.rows.map { it.item() }, r.total ?: r.rows.size))
                 }
                 if (!dir.isDirectory) throw InvalidArgsException("Not a directory: ${dir.path}")
                 val (entries, total) = if (args.bool("recursive") == true) {
@@ -212,7 +230,8 @@ class FileTools @Inject constructor(@ApplicationContext private val context: Con
                     total > entries.size -> "\n…(${total - entries.size} more not shown; raise limit or use file_search)"
                     else -> ""
                 }
-                ToolResult.text(if (entries.isEmpty()) "(empty)" else entries.joinToString("\n") { it.describe() } + more)
+                ToolResult.text(if (entries.isEmpty()) "(empty)" else entries.joinToString("\n") { it.describe() } + more,
+                    listCard(dir.path, entries.map { it.item() }, total ?: (entries.size + 1)))
             }
         },
         object : Tool("file_read", ToolGroup.Files, Risk.read, false,
@@ -344,14 +363,16 @@ class FileTools @Inject constructor(@ApplicationContext private val context: Con
                 val f = resolve(args.reqStr("path"))
                 if (viaShell(f)) {
                     val svc = shell()
+                    val existed = svc.fsStat(f.path) != null
                     val bytes = (args.str("content") ?: "").toByteArray(Charsets.UTF_8)
                     ParcelFileDescriptor.AutoCloseOutputStream(svc.fsOpen(f.path, if (args.bool("append") == true) "wa" else "w")).use { it.write(bytes) }
                     val size = svc.fsStat(f.path)?.let { ShellFiles.parseRow(it) }?.size ?: bytes.size.toLong()
-                    return@io ToolResult.text("Wrote ${f.path} (${human(size)}, via Shizuku)")
+                    return@io ToolResult.text("Wrote ${f.path} (${human(size)}, via Shizuku)", fileCard(f, size, !existed))
                 }
+                val existed = f.exists()
                 f.parentFile?.mkdirs()
                 if (args.bool("append") == true) f.appendText(args.str("content") ?: "") else f.writeText(args.str("content") ?: "")
-                ToolResult.text("Wrote ${f.path} (${human(f.length())})")
+                ToolResult.text("Wrote ${f.path} (${human(f.length())})", fileCard(f, f.length(), !existed))
             }
         },
         object : Tool("file_mkdir", ToolGroup.Files, Risk.write, false, "Create folders (with parents).", {
@@ -379,8 +400,9 @@ class FileTools @Inject constructor(@ApplicationContext private val context: Con
             override suspend fun invoke(args: JsonObject, call: CallContext) = io {
                 val copy = args.bool("copy") == true
                 val items = (args["items"] as? kotlinx.serialization.json.JsonArray) ?: throw InvalidArgsException("missing items")
+                val landed = mutableListOf<File>()
                 // Each item is independent: one failure is reported and the rest still run.
-                ToolResult.text(items.map { el ->
+                val text = items.map { el ->
                     runCatching {
                         val o = el as? JsonObject ?: throw InvalidArgsException("item is not {from,to}")
                         val rawTo = o.reqStr("to")
@@ -398,6 +420,7 @@ class FileTools @Inject constructor(@ApplicationContext private val context: Con
                         if (to.path == from.path) return@runCatching "skip ${from.path}: same path"
                         if (to.exists() && !caseOnly) return@runCatching "skip ${from.path}: ${to.path} exists"
                         to.parentFile?.mkdirs()
+                        landed += to
                         when {
                             copy -> { from.copyRecursively(to); "copied ${from.path} → ${to.path}" }
                             caseOnly -> { // case-insensitive storage: rename through a temporary name
@@ -408,7 +431,12 @@ class FileTools @Inject constructor(@ApplicationContext private val context: Con
                             else -> { from.copyRecursively(to); from.deleteRecursively(); "moved ${from.path} → ${to.path}" }
                         }
                     }.getOrElse { e -> if (e is kotlinx.coroutines.CancellationException || e is NeedsShizuku) throw e; "failed ${(el as? JsonObject)?.str("from")}: ${e.message}" }
-                }.joinToString("\n"))
+                }.joinToString("\n")
+                val done = landed.filter { it.exists() }
+                ToolResult.text(text, when {
+                    done.size == 1 -> done[0].let { fileCard(it, if (it.isFile) it.length() else null, created = copy) }
+                    else -> listCard(context.getString(if (copy) R.string.card_files_copied else R.string.card_files_moved, done.size), done.map { it.item() }, done.size)
+                })
             }
         },
         object : Tool("file_delete", ToolGroup.Files, Risk.dangerous, false,
@@ -467,7 +495,7 @@ class FileTools @Inject constructor(@ApplicationContext private val context: Con
                     if (out.exists()) out.delete()
                     if (!tmp.renameTo(out)) throw IllegalStateException("cannot write ${out.path}")
                 } finally { tmp.delete() }
-                ToolResult.text("Created ${out.describe()} ($files files)")
+                ToolResult.text("Created ${out.describe()} ($files files)", fileCard(out, out.length(), true, context.getString(R.string.card_files_n, files)))
             }
         },
         object : Tool("archive_extract", ToolGroup.Files, Risk.write, false, "Extract a .zip archive.", {
@@ -497,7 +525,7 @@ class FileTools @Inject constructor(@ApplicationContext private val context: Con
                         zip.getInputStream(e).use { input -> out.outputStream().use { input.copyTo(it) } }; n++
                     }
                 }
-                ToolResult.text(buildString {
+                ToolResult.text(card = fileCard(dest, null, false, context.getString(R.string.card_extracted_n, n)), text = buildString {
                     append("Extracted $n files to ${dest.path}")
                     if (replaced > 0) append("; replaced $replaced existing")
                     if (skippedExisting > 0) append("; skipped $skippedExisting that already exist (overwrite=true to replace)")

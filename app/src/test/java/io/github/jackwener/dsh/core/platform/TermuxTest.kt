@@ -23,8 +23,11 @@ class TermuxTest {
         assertEquals("com.termux", i.component?.packageName)
         assertEquals("com.termux.app.RunCommandService", i.component?.className)
         assertEquals("/data/data/com.termux/files/usr/bin/timeout", i.getStringExtra("com.termux.RUN_COMMAND_PATH"))
-        assertArrayEquals(arrayOf("-k", "5", "30s", "/data/data/com.termux/files/usr/bin/bash", "-c", "pkg list-installed | head"),
+        assertArrayEquals(arrayOf("-k", "5", "30s", "/data/data/com.termux/files/usr/bin/bash", "-c", "--", "pkg list-installed | head"),
             i.getStringArrayExtra("com.termux.RUN_COMMAND_ARGUMENTS"))
+        // Commands starting with '-' stay past '--' so bash never treats them as options.
+        assertArrayEquals(arrayOf("-k", "5", "10s", "/data/data/com.termux/files/usr/bin/bash", "-c", "--", "-e"),
+            Termux.arguments("-e", 10))
         assertEquals("/data/data/com.termux/files/home/proj", i.getStringExtra("com.termux.RUN_COMMAND_WORKDIR"))
         // Background (app shell) runner: the only one whose stdout/stderr Termux returns.
         assertTrue(i.getBooleanExtra("com.termux.RUN_COMMAND_BACKGROUND", false))

@@ -252,6 +252,21 @@ data class ExtList(
     val showSafeModeBanner: Boolean get() = safeMode && safeModePaused > 0
 }
 
+/**
+ * A third-party plugin's "/" command (#100, `android/ext/commands`): typed as `/name [input]` in the composer and
+ * run by the engine's command registry (`session/query`), not sent to the model. [hint]: what its input is.
+ */
+@Serializable
+data class PluginCommand(val name: String, val description: String = "", val hint: String? = null, val plugin: String = "") {
+    companion object {
+        /** The command name of a `/name` line (dsh's parseCommand: lowercase name, then the end or whitespace), else null. */
+        fun nameOf(line: String): String? = Regex("""^/([a-z][a-z0-9_-]*)(?=$|[\t\n\r ])""").find(line.trim())?.groupValues?.get(1)
+    }
+}
+
+@Serializable
+data class PluginCommandList(val commands: List<PluginCommand> = emptyList())
+
 /** Result of every state-changing call (§14). */
 @Serializable
 data class ChangeView(

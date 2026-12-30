@@ -31,8 +31,9 @@ class RemoteService : Service() {
 
     override fun onCreate() {
         super.onCreate()
-        runCatching { startForeground(Notifications.ID_REMOTE, notification(""), ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE) }
-            .onFailure { Log.w(TAG, "startForeground refused", it) }
+        val started = runCatching { startForeground(Notifications.ID_REMOTE, notification(""), ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE) }
+            .onFailure { Log.w(TAG, "startForeground refused", it) }.isSuccess
+        if (!started) { stopSelf(); return }
         scope.launch {
             combine(remotes.states, hosts.hosts) { states, all ->
                 all.filter { states[it.id]?.let(::keepsService) == true }.map { it.name }

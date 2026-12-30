@@ -24,6 +24,8 @@ import io.github.jackwener.dsh.core.capability.ActionOutcome
 import io.github.jackwener.dsh.core.capability.AgentScreen
 import io.github.jackwener.dsh.core.capability.AppKnowledge
 import io.github.jackwener.dsh.core.capability.CallContext
+import io.github.jackwener.dsh.core.capability.Card
+import io.github.jackwener.dsh.R
 import io.github.jackwener.dsh.core.capability.Frame
 import io.github.jackwener.dsh.core.capability.InvalidArgsException
 import io.github.jackwener.dsh.core.capability.LimitNotice
@@ -270,6 +272,12 @@ class ScreenTools @Inject constructor(
                 throw e
             }
         }
+        // The key moment of the run for the user (§5): what they were asked, on which app, how it went.
+        val app = runCatching { DshAccessibilityService.instance?.snapshot(t.displayId)?.packageName }.getOrNull()?.let(agent::label)
+        val card = Card.Screen(context.getString(R.string.card_takeover, reason, context.getString(when (answer) {
+            TakeoverAnswer.Handled -> R.string.card_takeover_handled; TakeoverAnswer.DoneByUser -> R.string.card_takeover_done
+            TakeoverAnswer.Abort -> R.string.card_takeover_declined; else -> R.string.card_takeover_skipped
+        })), app)
         return when (answer) {
             TakeoverAnswer.Skip, TakeoverAnswer.Start -> ToolResult.text("$why; the user skipped it (did not do it). Continue without it if you can; otherwise stop and summarize.")
             TakeoverAnswer.Abort -> { agent.leaveWithUser(sid); ToolResult.error("user_declined", "$why; the user chose not to do it. End this step and summarize.") }
@@ -283,7 +291,7 @@ class ScreenTools @Inject constructor(
                 ToolResult.text("$why; the user handled it and tapped 处理好了." + (if (back) " The app is back on the agent screen." else "") +
                     " Continue from the screen below; do not ask them to repeat it.$screen")
             }
-        }
+        }.withCard(card)
     }
 
     private suspend fun shellKey(code: Int, d: Int): Boolean = shizuku.available() && shizuku.exec("input -d $d keyevent $code").code == 0

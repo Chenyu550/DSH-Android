@@ -46,7 +46,12 @@ class ExtensionsRepository @Inject constructor(
         override suspend fun setUpdateBadge(count: Int) { settings.setExtUpdateBadge(count) }
     }, scope, FileListCache(File(context.filesDir, "ext-list-cache.json")))
 
+    /** Plugin panels (#103): the pages the running engine offers, and their frames. */
+    val panels = PanelStore(client, File(context.filesDir, "panel-pages.json"))
+
     init {
+        // Pages are registered by plugins as they start: ask whenever an engine is up (later changes are pushed).
+        scope.launch { engine.state.collect { if (it == io.github.jackwener.dsh.core.engine.EngineState.Ready) panels.refresh() } }
         // The restart that applies a change may happen long after the user left the page (when a task ends):
         // report its outcome wherever the user is.
         scope.launch {
@@ -75,7 +80,17 @@ class ExtensionsRepository @Inject constructor(
     val pendingInput = kotlinx.coroutines.flow.MutableStateFlow<String?>(null)
 
     /** `android.ext.*` notifications from the SDK channel (routed by SessionStore). */
-    fun onNotification(method: String, params: JsonObject) = store.onNotification(method, params)
+    fun onNotification(method: String, params: JsonObject) =
+        if (method == ExtMethods.N_PAGE || method == ExtMethods.N_PAGES) panels.onNotification(method, params) else store.onNotification(method, params)
+
+    /** A panel screen went away: its [times] opens of [generation] end, if that engine still runs (never starts one for it). */
+    fun closePanel(pageId: String, times: Int, generation: Int) {
+        if (times <= 0) return
+        scope.launch {
+            if (engine.state.value != io.github.jackwener.dsh.core.engine.EngineState.Ready || engine.generation != generation) return@launch
+            repeat(times) { runCatching { client.pageClose(pageId) } }
+        }
+    }
 
     /** 安全模式启动: the next start pauses every third-party plugin (§7.6). */
     suspend fun startInSafeMode() {

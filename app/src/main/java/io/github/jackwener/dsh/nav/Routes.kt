@@ -58,6 +58,8 @@ sealed interface Route
 @Serializable data object IndexesRoute : Route
 /** 扩展 → MCP editor: a server ([id]) or a new one (remote, or npm with [npm]). */
 @Serializable data class McpRoute(val id: String? = null, val npm: Boolean = false) : Route
+/** A plugin's panel page (#103), from the drawer, a plugin's detail page or another panel's link. */
+@Serializable data class PanelRoute(val pageId: String) : Route
 /** 能力 → App 经验. */
 @Serializable data object AppNotesRoute : Route
 /** App 经验 → one app's notes. */
@@ -92,6 +94,18 @@ fun NavController.openSettings(section: String?): Boolean {
     navigate(SettingsRoute)
     if (target != SettingsRoute) navigate(target)
     return true
+}
+
+/**
+ * A pick in the section list beside the settings pages (#122): the section replaces what is open, over the same
+ * 设置 entry (and its ViewModels), so Back and a folded window still find home → 设置 → section. The first section
+ * is what 设置 itself shows there.
+ */
+fun NavController.showSection(section: SettingsSection) {
+    val top = currentBackStackEntry
+    if (top?.destination?.hasRoute(SectionRoute::class) == true && top.toRoute<SectionRoute>() == SectionRoute(section)) return
+    popBackStack(SettingsRoute, inclusive = false)
+    if (section != SettingsSection.entries.first()) navigate(SectionRoute(section))
 }
 
 /** Back to the conversation (a rule's run, 新建 from automation, a session link); a no-op without home. */

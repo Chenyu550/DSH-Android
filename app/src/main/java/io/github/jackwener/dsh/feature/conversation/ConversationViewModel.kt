@@ -16,6 +16,7 @@ import io.github.jackwener.dsh.core.data.SettingsRepository
 import io.github.jackwener.dsh.core.engine.EngineManager
 import io.github.jackwener.dsh.core.engine.EngineState
 import io.github.jackwener.dsh.core.model.PermissionPreset
+import io.github.jackwener.dsh.core.provider.EngineCatalog
 import io.github.jackwener.dsh.core.session.ApprovalOutcome
 import io.github.jackwener.dsh.core.session.Conversation
 import io.github.jackwener.dsh.core.session.PendingApproval
@@ -68,7 +69,7 @@ enum class SessionView { Chat, Trajectory }
 open class ConversationController(
     protected val store: SessionStore,
     private val engine: EngineManager,
-    private val settingsRepo: SettingsRepository,
+    protected val settingsRepo: SettingsRepository,
     protected val remoteHosts: RemoteHostStore,
     protected val remotes: RemoteEngines,
 ) : ViewModel() {
@@ -85,10 +86,23 @@ open class ConversationController(
     /**
      * The conversation's model (#53): its own, or the settings default (a new conversation, rows from
      * before #53); [ResolvedModel.fellBack] when its own is no longer available. The composer's chip
-     * shows and changes this, never the default.
+     * shows and changes this, never the default. The engine's directory is part of it: a route a plugin
+     * registered in the engine is a model like any other (EngineCatalog).
      */
-    val model: StateFlow<ResolvedModel> = combine(live, settings) { l, st -> SessionModels.resolve(l.model, st) }
-        .stateIn(viewModelScope, SharingStarted.Eagerly, SessionModels.resolve(null, Settings()))
+    val model: StateFlow<ResolvedModel> = combine(live, settings, engine.catalogFlow) { l, st, c ->
+        SessionModels.resolve(l.model, st, EngineCatalog.effective(c, st.engineCatalog))
+    }.stateIn(viewModelScope, SharingStarted.Eagerly, SessionModels.resolve(null, Settings()))
+
+    /**
+     * The models the engine's directory lists that the app does not render from its own settings (a plugin's
+     * adapters, `android/models/list`): the composer's model menu shows them, read-only, under the names the
+     * engine reports. The DeepSeek routes and the app's own providers are left out so nothing is listed twice.
+     */
+    val engineModels: StateFlow<List<EngineCatalog.EngineProvider>> = combine(engine.catalogFlow, settings) { c, st ->
+        EngineCatalog.effective(c, st.engineCatalog).providers.filter { p ->
+            p.models.isNotEmpty() && p.id !in EngineManager.DEEPSEEK_ROUTES && st.providers.none { it.id == p.id }
+        }
+    }.stateIn(viewModelScope, SharingStarted.Eagerly, emptyList())
 
     /**
      * A model / effort change of a running conversation reaches its next model request (the engine
@@ -180,6 +194,16 @@ open class ConversationController(
     fun retry(e: TurnError) = viewModelScope.launch { store.retry(sessionId.value, e) }
     /** 继续 on a turn's end card (work remains). */
     fun continueTask() = viewModelScope.launch { store.continueTask(sessionId.value) }
+
+    /**
+     * What result cards may do in [sessionId]'s conversation (docs/RESULT-CARDS.md §3). [ask] fills the composer,
+     * [openAutomation] shows the automation page (null where there is none).
+     */
+    fun cardHost(sessionId: String, remote: Boolean, ask: (String) -> Unit, openAutomation: (() -> Unit)?) = io.github.jackwener.dsh.feature.conversation.cards.CardHost(
+        sessionId, remote, ask, openAutomation,
+        canUndo = { callId -> store.canUndo(sessionId, callId) },
+        undo = { callId -> store.undoCard(sessionId, callId) },
+    )
     fun approve(a: PendingApproval, outcome: ApprovalOutcome) = store.answerApproval(a.requestKey, outcome)
     fun answer(q: PendingQuestion, answers: Map<String, Pair<List<String>, String?>>) = store.answerQuestion(q.requestKey, answers)
     fun skipQuestion(q: PendingQuestion) = store.answerQuestion(q.requestKey, q.questions.associate { it.id to (emptyList<String>() to null) })
@@ -194,6 +218,12 @@ open class ConversationController(
     fun setModel(provider: String, m: String) = viewModelScope.launch {
         store.setModel(sessionId.value, SessionModels.pick(model.value.selection, provider, m, settings.value))
     }
+    /** The composer's model menu opened: ask the engine for its current directory (a plugin's models change daily). */
+    fun refreshEngineModels() = engine.refreshModels()
+    /** Third-party plugins' "/" commands for the composer (#100). */
+    val pluginCommands: StateFlow<List<io.github.jackwener.dsh.core.extensions.PluginCommand>> get() = store.pluginCommands
+    fun refreshPluginCommands() = store.refreshPluginCommands()
+
     /** This conversation's DeepSeek 推理等级. */
     fun setEffort(e: Effort) = viewModelScope.launch {
         val cur = model.value.selection
@@ -226,15 +256,28 @@ class HomeViewModel @Inject constructor(
     private val agentScreen: AgentScreen,
     remoteHosts: RemoteHostStore,
     remotes: RemoteEngines,
+    extensions: io.github.jackwener.dsh.core.extensions.ExtensionsRepository,
 ) : ConversationController(store, engine, settings, remoteHosts, remotes) {
+    /** Plugin panels offered in the drawer (#103: entry `sidebar`). */
+    val panelPages: StateFlow<List<io.github.jackwener.dsh.core.extensions.PanelPage>> = extensions.panels.pages
+        .map { pages -> pages.filter { it.entry == io.github.jackwener.dsh.core.extensions.PanelPage.ENTRY_SIDEBAR } }
+        .stateIn(viewModelScope, SharingStarted.Eagerly, emptyList())
     /** The workspace the drawer lists and new conversations run in (#51): null = this phone, else a remote host id. */
     val workspace: StateFlow<String?> = remoteHosts.workspace.stateIn(viewModelScope, SharingStarted.Eagerly, null)
     val hosts: StateFlow<List<RemoteHost>> = remoteHosts.hosts.stateIn(viewModelScope, SharingStarted.Eagerly, emptyList())
     val remoteStates: StateFlow<Map<String, RemoteState>> = remotes.states
 
     init {
-        viewModelScope.launch { store.setHost(id, remoteHosts.workspace.first()) }
+        viewModelScope.launch {
+            remoteHosts.workspace.collect { ws ->
+                val cur = live.value
+                if (!cur.exists && !cur.running && cur.events.isEmpty() && cur.hostId != ws) store.setHost(cur.sessionId, ws)
+            }
+        }
     }
+
+    /** Shows or folds away the session list on a wide window (#122); kept for the next start. */
+    fun setSidebarOpen(on: Boolean) = viewModelScope.launch { settingsRepo.setSidebarOpen(on) }
 
     override fun newSession() {
         super.newSession()

@@ -68,13 +68,14 @@ class RemoteEngine internal constructor(
     @Volatile private var expectedExit = -1
     private val restarts = RestartPolicy()
     private var idleJob: Job? = null
-    private var netCallback: ConnectivityManager.NetworkCallback? = null
+    @Volatile private var netCallback: ConnectivityManager.NetworkCallback? = null
     @Volatile private var network: Network? = null
     @Volatile private var networkChanged = false
+    @Volatile private var connectingJob: Job? = null
 
     private fun setState(s: RemoteState) { _state.value = s; onStateChanged() }
 
-    override fun sdkIfReady(): JsonRpcPeer? = runtime?.takeIf { it.isOpen }?.peer
+    override fun sdkIfReady(): JsonRpcPeer? = runtime?.takeIf { it.isOpen && !it.peer.closed.isCompleted }?.peer
 
     /** A ready channel, connecting first when needed. Throws [RemoteException]. */
     suspend fun sdk(): JsonRpcPeer = mutex.withLock { sdkIfReady() ?: connectLocked() }
@@ -83,8 +84,13 @@ class RemoteEngine internal constructor(
 
     private suspend fun connectLocked(): JsonRpcPeer {
         val host = hosts.get(hostId) ?: throw RemoteException(RemoteException.Kind.HostMissing, "host $hostId was removed")
+        // Clean up any half-closed previous runtime before replacing it.
+        synchronized(this) { if (runtime != null) teardownLocked(generation) }
         setState(RemoteState.Connecting)
-        val gen = generation + 1
+        // Promote foreground service while the user's send is still in the foreground (connect may take 15–90s).
+        RemoteService.start(context)
+        val gen = synchronized(this) { generation + 1 }
+        connectingJob = kotlin.coroutines.coroutineContext[Job]
         try {
             awaitNetwork()
             val t0 = System.currentTimeMillis()
@@ -92,12 +98,23 @@ class RemoteEngine internal constructor(
                 onRequest = { m, p -> sessions.get().onServerRequest(m, p) },
                 onNotification = { m, p -> sessions.get().onNotification(m, p, gen, this) },
                 onClosed = { onGone(gen) })
-            runtime = rt
-            generation = gen
+            val alive = synchronized(this) {
+                if (!rt.isOpen || rt.peer.closed.isCompleted) {
+                    retiredGeneration = maxOf(retiredGeneration, gen)
+                    false
+                } else {
+                    runtime = rt
+                    generation = gen
+                    true
+                }
+            }
+            if (!alive) {
+                scope.launch(Dispatchers.IO) { rt.close() }
+                throw RemoteException(RemoteException.Kind.Disconnected, "connection closed immediately after initialize")
+            }
             Log.i(TAG, "host $hostId gen $gen connected in ${System.currentTimeMillis() - t0} ms (cwd ${rt.cwd})")
             setState(RemoteState.Connected(rt.cwd))
             watchNetwork()
-            RemoteService.start(context)
             scope.launch { delay(RestartPolicy.STABLE_MS); if (generation == gen && runtime === rt) restarts.recordHealthy() }
             return rt.peer
         } catch (e: RemoteException) {
@@ -109,6 +126,8 @@ class RemoteEngine internal constructor(
             val r = RemoteException(RemoteException.Kind.Other, e.message ?: e.javaClass.simpleName, cause = e)
             setState(RemoteState.Failed(r))
             throw r
+        } finally {
+            connectingJob = null
         }
     }
 
@@ -123,24 +142,26 @@ class RemoteEngine internal constructor(
     /** Reconnects when the default network changes under a live link (its socket is bound to the old one). */
     private fun watchNetwork() {
         val cm = context.getSystemService(ConnectivityManager::class.java) ?: return
-        unwatchNetwork()
-        network = cm.activeNetwork
-        val cb = object : ConnectivityManager.NetworkCallback() {
-            override fun onAvailable(n: Network) {
-                val old = network
-                network = n
-                val rt = runtime ?: return
-                if (old != null && n != old) {
-                    Log.i(TAG, "host $hostId: default network changed; reconnecting")
-                    networkChanged = true
-                    scope.launch(Dispatchers.IO) { rt.close() }
+        synchronized(this) {
+            unwatchNetworkLocked()
+            network = cm.activeNetwork
+            val cb = object : ConnectivityManager.NetworkCallback() {
+                override fun onAvailable(n: Network) {
+                    val old = network
+                    network = n
+                    val rt = runtime ?: return
+                    if (old != null && n != old) {
+                        Log.i(TAG, "host $hostId: default network changed; reconnecting")
+                        networkChanged = true
+                        scope.launch(Dispatchers.IO) { rt.close() }
+                    }
                 }
             }
+            runCatching { cm.registerDefaultNetworkCallback(cb); netCallback = cb }.onFailure { Log.w(TAG, "network callback", it) }
         }
-        runCatching { cm.registerDefaultNetworkCallback(cb); netCallback = cb }.onFailure { Log.w(TAG, "network callback", it) }
     }
 
-    private fun unwatchNetwork() {
+    private fun unwatchNetworkLocked() {
         val cb = netCallback ?: return
         netCallback = null
         runCatching { context.getSystemService(ConnectivityManager::class.java)?.unregisterNetworkCallback(cb) }
@@ -153,25 +174,28 @@ class RemoteEngine internal constructor(
             if (gen != generation || gen == expectedExit || runtime == null) return
             val tail = runtime?.stderrTail().orEmpty()
             Log.w(TAG, "host $hostId gen $gen: link lost${if (tail.isNotEmpty()) " (stderr: ${tail.takeLast(300)})" else ""}")
-            teardown(gen)
+            teardownLocked(gen)
             retryInMs = if (networkChanged) NETWORK_SWITCH_RETRY_MS else restarts.recordFailure()
             networkChanged = false
+            // Nothing ran: the next message simply connects again. Otherwise the resumed runs reconnect (RemoteService stays).
+            setState(if (sessions.get().hasRunning(hostId)) RemoteState.Failed(RemoteException(RemoteException.Kind.Disconnected, "connection lost")) else RemoteState.Idle)
         }
-        // Nothing ran: the next message simply connects again. Otherwise the resumed runs reconnect (RemoteService stays).
-        setState(if (sessions.get().hasRunning(hostId)) RemoteState.Failed(RemoteException(RemoteException.Kind.Disconnected, "connection lost")) else RemoteState.Idle)
         scope.launch {
             sessions.get().onEngineLost(gen, retryInMs, this@RemoteEngine)
             // No run continues (breaker open, already continued once): nothing will reconnect by itself.
-            if (!sessions.get().hasRunning(hostId) && (_state.value as? RemoteState.Failed)?.error?.kind == RemoteException.Kind.Disconnected) setState(RemoteState.Idle)
+            synchronized(this@RemoteEngine) {
+                if (generation == gen && !sessions.get().hasRunning(hostId) &&
+                    (_state.value as? RemoteState.Failed)?.error?.kind == RemoteException.Kind.Disconnected) setState(RemoteState.Idle)
+            }
         }
     }
 
-    private fun teardown(gen: Int) {
+    private fun teardownLocked(gen: Int) {
         retiredGeneration = maxOf(retiredGeneration, gen)
         val rt = runtime
         runtime = null
         rt?.peer?.cancelRequests(EngineCallCancelled("remote generation $gen ended"))
-        unwatchNetwork()
+        unwatchNetworkLocked()
         if (rt != null) scope.launch(Dispatchers.IO) { rt.close() }
         if (_state.value is RemoteState.Connected) setState(RemoteState.Idle)
     }
@@ -189,12 +213,19 @@ class RemoteEngine internal constructor(
     }
 
     /** Ends the remote dsh (`shutdown`, then the link). Its running turns end; SessionStore marks them stopped. */
-    override suspend fun stop() = mutex.withLock {
-        val rt = runtime ?: run { if (_state.value !is RemoteState.Failed) setState(RemoteState.Idle); return@withLock }
-        expectedExit = generation
-        runCatching { withTimeout(3_000) { rt.peer.request("shutdown") } }
-        teardown(generation)
-        setState(RemoteState.Idle)
+    override suspend fun stop() {
+        // Cancel an in-flight connect immediately so Stop never waits up to 90s for mutex.
+        connectingJob?.cancel()
+        mutex.withLock {
+            val rt = synchronized(this) {
+                val r = runtime
+                if (r != null) expectedExit = generation
+                r
+            } ?: run { if (_state.value !is RemoteState.Failed) setState(RemoteState.Idle); return@withLock }
+            runCatching { withTimeout(3_000) { rt.peer.request("shutdown") } }
+            synchronized(this) { teardownLocked(generation) }
+            setState(RemoteState.Idle)
+        }
     }
 
     /** Disconnects and forgets the last error (the host entry changed, or it was deleted). */
@@ -237,8 +268,14 @@ class RemoteEngines @Inject constructor(
     fun existing(hostId: String): RemoteEngine? = engines[hostId]
 
 
-    /** The entry changed (address, credential, directory, model) or was deleted: the next prompt connects anew. */
+    /** The entry changed (address, credential, directory, model): the next prompt connects anew. */
     suspend fun reset(hostId: String) { engines[hostId]?.reset() }
+
+    /** The entry was deleted: stop its engine and evict its map/state entry. */
+    suspend fun remove(hostId: String) {
+        engines.remove(hostId)?.reset()
+        _states.update { it - hostId }
+    }
 
     /**
      * 测试连接 with the editor's (maybe unsaved) values: connect, start dsh, `initialize`, shut down.

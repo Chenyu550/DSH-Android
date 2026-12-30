@@ -5,6 +5,7 @@ import io.github.jackwener.dsh.core.data.SessionEntity
 import io.github.jackwener.dsh.core.data.Settings
 import io.github.jackwener.dsh.core.engine.EngineRoute
 import io.github.jackwener.dsh.core.provider.DEEPSEEK_MODELS
+import io.github.jackwener.dsh.core.provider.EngineCatalog
 import io.github.jackwener.dsh.core.provider.ModelChoice
 import io.github.jackwener.dsh.core.provider.ModelReasoning
 import io.github.jackwener.dsh.core.provider.ReasoningLevels
@@ -12,8 +13,9 @@ import io.github.jackwener.dsh.core.provider.resolveChoice
 
 /**
  * One conversation's own model (#53): [provider] "" = DeepSeek (key or account), else a third-party
- * provider's route id; [model] its model id; [effort] the DeepSeek Effort id, or the third-party
- * level (null = the model's default, nothing sent).
+ * provider's route id — one of the app's own (设置 → 模型服务) or one a plugin registered in the engine
+ * (EngineCatalog); [model] its model id; [effort] the DeepSeek Effort id, or the third-party level
+ * (null = the model's default, nothing sent).
  *
  * Settings → 模型服务 → 默认模型 / 推理等级 is the default: a conversation the user starts takes a copy
  * when its row is written (its first message) and keeps it; the composer's model chip changes only
@@ -46,21 +48,42 @@ object SessionModels {
     /** The settings default as a conversation's model. */
     fun default(st: Settings): SessionModel {
         val c = st.choice
-        return c.provider?.let { SessionModel(it.id, c.model, st.reasoningChoice) } ?: SessionModel("", c.model, st.effort.id)
+        return if (c.isDeepSeek) SessionModel("", c.model, st.effort.id) else SessionModel(c.routeProvider, c.model, st.reasoningChoice)
     }
 
     /** The row's model, or null (follows the default). */
     fun of(row: SessionEntity?): SessionModel? =
         row?.modelProvider?.let { p -> row.modelId?.takeIf { it.isNotEmpty() }?.let { SessionModel(p, it, row.modelEffort) } }
 
-    /** Whether [m] can still run: a DeepSeek model the app offers, or an enabled provider that still lists the model. */
-    fun available(m: SessionModel, st: Settings): Boolean =
+    /**
+     * Whether [m] can still run: a DeepSeek model the app offers, an enabled provider of the app's that
+     * still lists the model, or a route [engine] lists it on. A route the app has no provider entry for is
+     * one a plugin registered in the engine: the directory decides, and while it says nothing (no answer
+     * yet) the model stays available — an empty directory is not evidence that a plugin went away.
+     *
+     * [engine] null = no directory to consult at all (a caller that does not know one): then the app's own
+     * settings alone decide, as before the directory existed, and a route they do not configure is gone.
+     */
+    fun available(m: SessionModel, st: Settings, engine: EngineCatalog? = null): Boolean =
         if (m.isDeepSeek) DEEPSEEK_MODELS.any { it.first == m.model }
-        else st.providers.any { it.id == m.provider && it.enabled && m.model in it.models }
+        else st.providers.firstOrNull { it.id == m.provider }?.let { it.enabled && m.model in it.models }
+            ?: (engine != null && engine.known(m.provider, m.model) != false)
 
-    /** What a conversation with [saved] (null = none of its own) runs as with [st]. */
-    fun resolve(saved: SessionModel?, st: Settings): ResolvedModel {
-        if (saved != null && available(saved, st)) return ResolvedModel(saved, resolveChoice(saved.provider, saved.model, st.providers))
+    /**
+     * What a conversation with [saved] (null = none of its own) runs as with [st]; [engine] is its model
+     * directory (null = none to consult, see [available]).
+     */
+    fun resolve(saved: SessionModel?, st: Settings, engine: EngineCatalog? = null): ResolvedModel {
+        if (saved != null && available(saved, st, engine)) {
+            val choice = resolveChoice(saved.provider, saved.model, st.providers, engine ?: EngineCatalog.Empty)
+            // An unanswered directory (or a route that cannot list) must not relabel a plugin route as DeepSeek:
+            // the route still exists as far as the app knows, so describe it from the selection instead.
+            if (!saved.isDeepSeek && choice.isDeepSeek) {
+                val route = engine?.provider(saved.provider) ?: EngineCatalog.EngineProvider(saved.provider)
+                return ResolvedModel(saved, ModelChoice(null, saved.model, engine = route))
+            }
+            return ResolvedModel(saved, choice)
+        }
         return ResolvedModel(default(st), st.choice, fellBack = saved != null, followsDefault = saved == null)
     }
 
@@ -77,8 +100,9 @@ object SessionModels {
 
     /**
      * The engine route of [m] (an available model, see [resolve]): DeepSeek on [deepSeekRoute]
-     * (`deepseek-official` / `deepseek-account`) with its Effort id; a third-party model with its saved
-     * level only while [catalog] says the model offers it, else none (dsh refuses any other level).
+     * (`deepseek-official` / `deepseek-account`) with its Effort id; a third-party model — the app's own or
+     * a plugin's route — with its saved level only while [catalog] says the model offers it, else none
+     * (dsh refuses any other level; a plugin's levels are not in that catalog, so none is sent).
      */
     fun route(m: SessionModel, st: Settings, catalog: Map<String, ModelReasoning>, deepSeekRoute: String): EngineRoute {
         if (m.isDeepSeek) return EngineRoute(deepSeekRoute, m.model, Effort.of(m.effort).id)

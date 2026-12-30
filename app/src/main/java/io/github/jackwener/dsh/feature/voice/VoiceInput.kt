@@ -159,8 +159,18 @@ class VoiceInput internal constructor(private val context: Context, private val 
         override fun onError(error: Int) {
             if (!current) return
             val heard = (state as? VoiceState.Listening)?.text.orEmpty()
-            // The on-device model may lack the language (or fail outright): retry once with the service recognizer.
-            if (onDevice && heard.isEmpty() && service != null && error != SpeechRecognizer.ERROR_INSUFFICIENT_PERMISSIONS) return listen(onDevice = false, service)
+            // The on-device model may lack the language (or fail outright): retry once with the service recognizer or CloudSpeech.
+            if (onDevice && heard.isEmpty() && error != SpeechRecognizer.ERROR_INSUFFICIENT_PERMISSIONS) {
+                if (service != null) return listen(onDevice = false, service)
+                destroyRecognizer()
+                val attempt = Any().also { starting = it }
+                scope.launch {
+                    val hasCloud = runCatching { cloud.route() != null }.getOrDefault(false)
+                    if (starting !== attempt || state !is VoiceState.Listening) return@launch
+                    if (hasCloud) listenCloud() else dispatch(VoiceEvent.Error(VoiceMachine.errorOf(error)))
+                }
+                return
+            }
             dispatch(VoiceEvent.Error(VoiceMachine.errorOf(error)))
         }
     }

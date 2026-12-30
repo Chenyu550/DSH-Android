@@ -1,5 +1,7 @@
 package io.github.jackwener.dsh.service
 
+import io.github.jackwener.dsh.core.capability.Card
+import io.github.jackwener.dsh.core.capability.Cards
 import io.github.jackwener.dsh.core.capability.LiveCall
 import io.github.jackwener.dsh.core.engine.RpcJson
 import io.github.jackwener.dsh.core.model.Risk
@@ -70,6 +72,14 @@ class AgentStatusTest {
         assertEquals(CapsuleStatus.Ended(End.Stopped), AgentStatus.of(live(listOf(start, ev(11, "app/stopped", "{}")), running = false), false))
         assertEquals(CapsuleStatus.Ended(End.Failed), AgentStatus.of(live(listOf(start, end(11, "error")), running = false), false))
         assertNull(AgentStatus.of(SessionLive("s"), false))
+    }
+
+    @Test fun `a finished task carries its last outcome card for the capsule's line`() {
+        val alarm = Card.Event("起床", time = "07:30")
+        val card = { seq: Long, id: String, c: Card -> LoggedEvent(seq, "app/card", seq * 1000, buildJsonObject { put("callId", id); put("tool", "x"); put("card", Cards.encode(c)) }) }
+        val events = listOf(ev(10, "turn/start", """{"turn":2}"""), call(11, "c1", "alarm_set"), card(-1, "c1", alarm), result(12, "c1"),
+            call(13, "c2", "device_status"), card(-2, "c2", Card.Facts("状态")), result(14, "c2"), end(15, "completed"))
+        assertEquals(CapsuleStatus.Ended(End.Done, alarm), AgentStatus.of(live(events, running = false), false))
     }
 
     @Test fun `border shows during main screen calls and lingers only while the turn runs`() {

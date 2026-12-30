@@ -30,6 +30,7 @@ import io.github.jackwener.dsh.core.model.Trigger
 import io.github.jackwener.dsh.core.platform.Notifications
 import io.github.jackwener.dsh.core.session.SessionStore
 import android.os.Build
+import android.os.SystemClock
 import androidx.core.app.NotificationManagerCompat
 import io.github.jackwener.dsh.core.data.SettingsRepository
 import io.github.jackwener.dsh.service.DshAccessibilityService
@@ -156,7 +157,12 @@ class TriggerHub @Inject constructor(
     fun onEvent(event: DeviceEvent): Job = scope.launch {
         if (cache.isEmpty()) cache = rules.all().filter { it.enabled }.mapNotNull { e -> decode(e)?.let { e to it } }
         if (event is DeviceEvent.Time) rules.get(event.ruleId)?.let { e ->
-            (decode(e)?.trigger as? Trigger.Time)?.let { t -> if (e.enabled) runCatching { scheduleAlarm(e.copy(lastFiredAt = System.currentTimeMillis()), t) } }
+            (decode(e)?.trigger as? Trigger.Time)?.let { t ->
+                // One-shot alarms never reschedule (an early wakeup by a few ms must not double-fire).
+                if (e.enabled && t.onceAtEpochMs == null) runCatching {
+                    scheduleAlarm(e.copy(lastFiredAt = System.currentTimeMillis()), t, afterEvent = true)
+                }
+            }
         }
         cache.filter { (e, s) -> runCatching { matches(e.id, s.trigger, event) && s.conditions.all(::holds) }
             .onFailure { Log.w(TAG, "rule ${e.id}: cannot evaluate", it) }.getOrDefault(false) }
@@ -206,7 +212,7 @@ class TriggerHub @Inject constructor(
         val gate = gates.computeIfAbsent(e.id) { RuleGate() }
         // Time rules are rate-limited by their own schedule; a 1-minute alarm a few ms early must not be dropped.
         val cooldownMs = if (s.trigger is Trigger.Time) 0L else s.cooldownSeconds * 1000L
-        when (gate.offer(event, System.currentTimeMillis(), cooldownMs)) {
+        when (gate.offer(event, SystemClock.elapsedRealtime(), cooldownMs)) {
             RuleGate.Admit.Start -> {}
             RuleGate.Admit.Queued, RuleGate.Admit.Dropped -> return
         }
@@ -215,11 +221,11 @@ class TriggerHub @Inject constructor(
         try {
             while (true) {
                 run(entity, spec, events)
-                events = gate.next(System.currentTimeMillis())
+                events = gate.next(SystemClock.elapsedRealtime())
                 if (events.isEmpty()) return
-                // The rule may have been edited, disabled or deleted while it ran.
+                // The rule may have been edited, disabled, deleted, or its conditions may no longer hold.
                 entity = rules.get(e.id)?.takeIf { it.enabled } ?: return gate.reset()
-                spec = decode(entity) ?: return gate.reset()
+                spec = decode(entity)?.takeIf { s2 -> runCatching { s2.conditions.all(::holds) }.getOrDefault(false) } ?: return gate.reset()
             }
         } catch (ex: Throwable) {
             gate.reset(); throw ex
@@ -284,14 +290,14 @@ class TriggerHub @Inject constructor(
 
     private fun cancelAlarm(id: Long) = context.getSystemService(AlarmManager::class.java).cancel(alarmIntent(id))
 
-    private fun scheduleAlarm(e: RuleEntity, t: Trigger.Time) {
-        val next = nextFire(e, t) ?: return
+    private fun scheduleAlarm(e: RuleEntity, t: Trigger.Time, afterEvent: Boolean = false) {
+        val next = nextFire(e, t, afterEvent) ?: return
         val am = context.getSystemService(AlarmManager::class.java)
         if (am.canExact()) am.setExactAndAllowWhileIdle(AlarmManager.RTC_WAKEUP, next, alarmIntent(e.id))
         else am.setAndAllowWhileIdle(AlarmManager.RTC_WAKEUP, next, alarmIntent(e.id))
     }
 
-    private fun nextFire(e: RuleEntity, t: Trigger.Time): Long? {
+    private fun nextFire(e: RuleEntity, t: Trigger.Time, afterEvent: Boolean = false): Long? {
         val now = System.currentTimeMillis()
         t.onceAtEpochMs?.let { return it.takeIf { it > now } }
         t.everyMinutes?.let { m ->
@@ -303,9 +309,11 @@ class TriggerHub @Inject constructor(
             return if (due > now) due else now + 60_000L
         }
         val at = RuleTime.parse(t.at) ?: return null
+        // AlarmManager may wake a few ms/seconds early: skip today's slot when rescheduling right after firing.
+        val floor = if (afterEvent) LocalDateTime.now().plusSeconds(30) else LocalDateTime.now()
         var dt = LocalDateTime.of(LocalDate.now(), at)
         repeat(8) {
-            if (dt.isAfter(LocalDateTime.now()) && (t.days.isEmpty() || dt.dayOfWeek.value in t.days))
+            if (dt.isAfter(floor) && (t.days.isEmpty() || dt.dayOfWeek.value in t.days))
                 return dt.atZone(ZoneId.systemDefault()).toInstant().toEpochMilli()
             dt = dt.plusDays(1)
         }

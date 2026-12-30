@@ -108,6 +108,10 @@ class SchemaFormTest {
         assertTrue(SchemaForm.parseNumber("5.5", limit).isFailure)
         assertTrue(SchemaForm.parseNumber("0", limit).isFailure)
         assertTrue(SchemaForm.parseNumber("abc", limit).isFailure)
+        val ratio = FormField.Number(listOf("r"), "r", null, false, null, integer = false)
+        assertTrue(SchemaForm.parseNumber("NaN", ratio).isFailure)
+        assertTrue(SchemaForm.parseNumber("Infinity", ratio).isFailure)
+        assertTrue(SchemaForm.parseNumber("-Infinity", ratio).isFailure)
         assertEquals(JsonArray(listOf(JsonPrimitive("a"), JsonPrimitive("b"))), SchemaForm.parseList("a\n\n b \n"))
         assertEquals("a\nb", SchemaForm.listText(JsonObject(mapOf("l" to SchemaForm.parseList("a\nb"))), listOf("l")))
     }

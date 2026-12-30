@@ -32,7 +32,7 @@ object ReliabilityDoctor {
 
     suspend fun checks(context: Context, zh: Boolean): List<DoctorCheck> {
         val deps = EntryPointAccessors.fromApplication(context, Deps::class.java)
-        EngineDiagnostics.collectExitInfo(context)
+        deps.engine().collectExits()
         val specs = deps.rules().all().filter { it.enabled }.mapNotNull { runCatching { RpcJson.decodeFromString(RuleSpec.serializer(), it.specJson) }.getOrNull() }
         val out = mutableListOf<DoctorCheck>()
         if (specs.isNotEmpty()) {

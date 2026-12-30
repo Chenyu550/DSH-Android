@@ -262,6 +262,16 @@ test('#84: openai-responses reasoning model: encrypted reasoning asked for, kept
     const legacy = (await run('gpt-5.5', [user, old, result])).body.input.slice(1)
     assert.deepEqual(legacy.map(i => [i.type, i.id, i.call_id]), [['function_call', undefined, 'call_1'], ['function_call_output', undefined, 'call_1']])
 
+    // Pre-patch history where a reasoning item was stored WITHOUT encrypted_content (e.g. only summary):
+    // must NOT be replayed verbatim (store:false rejects it) and server ids must be stripped.
+    const unencrypted = { ...assistant,
+      source: { ...assistant.source, replayState: { ...assistant.source.replayState, blocks: [
+        { type: 'reasoning', itemId: 'rs_old', item: JSON.stringify({ type: 'reasoning', id: 'rs_old', summary: [{ type: 'summary_text', text: 'thought' }] }) },
+        { type: 'tool-call', itemId: 'fc_1' },
+      ] } } }
+    const stripped = (await run('gpt-5.5', [user, unencrypted, result])).body.input.slice(1)
+    assert.deepEqual(stripped.map(i => [i.type, i.id, i.call_id]), [['function_call', undefined, 'call_1'], ['function_call_output', undefined, 'call_1']])
+
     // Not an OpenAI reasoning family: no include.
     assert.equal('include' in (await run('my-gateway/plain', [user])).body, false)
   } finally { server.closeAllConnections(); await new Promise(r => server.close(r)) }

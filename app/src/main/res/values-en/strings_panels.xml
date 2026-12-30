@@ -1,0 +1,18 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="panel_section">Panels</string>
+    <string name="drawer_panels">Plugin panels</string>
+    <string name="panel_engine_restarting">The engine is restarting; the panel refreshes when it is back</string>
+    <string name="panel_engine_failed">The engine is not running; the panel cannot be used right now</string>
+    <string name="panel_engine_starting">Starting the engine…</string>
+    <string name="panel_gone_title">Panel unavailable</string>
+    <string name="panel_gone_desc">The plugin that provides it was turned off, removed or is reloading. It opens again here once the plugin is back.</string>
+    <string name="panel_error_title">Panel unavailable</string>
+    <string name="panel_truncated">Too much content; only the first part is shown.</string>
+    <string name="panel_unsupported">unsupported: %1$s</string>
+    <string name="panel_secret_set">Set (type a new value to replace it)</string>
+    <string name="err_panel_unknown_page">This panel is gone (the plugin may have been turned off or updated).</string>
+    <string name="err_panel_unknown_node">That control is gone; the panel was refreshed.</string>
+    <string name="err_panel_rate_limited">Too many actions at once; try again in a moment.</string>
+    <string name="err_panel_failed">The plugin\'s panel failed.</string>
+</resources>

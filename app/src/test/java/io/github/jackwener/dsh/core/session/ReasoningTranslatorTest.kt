@@ -40,6 +40,10 @@ class ReasoningTranslatorTest {
         assertTrue(ReasoningTranslator.needsTranslation("The setting is called 自动化 in the app; I should open it and check the rules.", zh))
         // Another Latin-script UI: the script cannot tell, so it is offered.
         assertTrue(ReasoningTranslator.needsTranslation(english, Locale.FRENCH))
+        // Japanese UI: real Japanese (with kana) hides translation, pure-Han Chinese and English with a stray kana still offer it.
+        assertFalse(ReasoningTranslator.needsTranslation("ユーザーは設定ファイルを読みたいので、まずツールを呼び出します。", Locale.JAPANESE))
+        assertTrue(ReasoningTranslator.needsTranslation(chinese, Locale.JAPANESE))
+        assertTrue(ReasoningTranslator.needsTranslation("The user mentioned カタカナ in the config file.", Locale.JAPANESE))
         // Nothing to translate.
         assertFalse(ReasoningTranslator.needsTranslation("123 + 456 = ?", en))
     }

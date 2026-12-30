@@ -29,7 +29,7 @@ named the endpoint (`ECONNREFUSED ollama.com:443`), not the dead proxy. Now:
  		...h2,
  		factory(origin, passedOptions) {
  			const passed = passedOptions;
-@@ -421,6 +421,68 @@
+@@ -421,6 +421,97 @@
  			});
  		}
  	});
@@ -44,8 +44,10 @@ named the endpoint (`ECONNREFUSED ollama.com:443`), not the dead proxy. Now:
 +		const url = new URL(proxy);
 +		const socket = connect({
 +			host: url.hostname.replace(/^\[|\]$/gu, ""),
-+			port: Number(url.port || (url.protocol === "https:" ? 443 : 80))
++			port: Number(url.port || (url.protocol === "https:" ? 443 : 80)),
++			autoSelectFamilyAttemptTimeout: 500
 +		});
++		socket.unref();
 +		const done = (up) => {
 +			socket.destroy();
 +			resolve(up);
@@ -64,19 +66,46 @@ named the endpoint (`ECONNREFUSED ollama.com:443`), not the dead proxy. Now:
 +			if (up !== entry.up && !(up && entry.up === void 0)) console.warn(up ? `dsh-http-proxy: proxy ${redactProxy(proxy)} reachable again; using it` : `dsh-http-proxy: proxy ${redactProxy(proxy)} refuses connections; connecting directly`);
 +			entry.up = up;
 +			entry.until = Date.now() + PROXY_PROBE_TTL_MS;
-+			entry.pending = void 0;
 +			return up;
++		}).finally(() => {
++			entry.pending = void 0;
 +		});
 +		health.set(proxy, entry);
 +		return entry.pending;
 +	};
++	const isProxyConnectError = (error, depth = 0) => {
++		if (error === void 0 || error === null || typeof error !== "object" || depth > 4) return false;
++		if (error.code === "ECONNREFUSED" || error.code === "UND_ERR_CONNECT_TIMEOUT" || error.code === "UND_ERR_PRX_CONN") return true;
++		if (Array.isArray(error.errors) && error.errors.some((item) => isProxyConnectError(item, depth + 1))) return true;
++		return isProxyConnectError(error.cause, depth + 1);
++	};
++	const wrapHandler = (proxy, handler) => new Proxy(handler, {
++		get(target, prop) {
++			const value = Reflect.get(target, prop, target);
++			if (prop === "onResponseError" && typeof value === "function") return (controller, error) => {
++				if (isProxyConnectError(error)) {
++					const entry = health.get(proxy);
++					if (entry !== void 0) entry.until = 0;
++				}
++				return value.call(target, controller, error);
++			};
++			if (prop === "onError" && typeof value === "function") return (error) => {
++				if (isProxyConnectError(error)) {
++					const entry = health.get(proxy);
++					if (entry !== void 0) entry.until = 0;
++				}
++				return value.call(target, error);
++			};
++			return typeof value === "function" ? value.bind(target) : value;
++		}
++	});
 +	class ProxyOrDirect extends Dispatcher {
 +		dispatch(opts, handler) {
 +			const proxy = proxyForUrl(policy, new URL(String(opts.origin)));
 +			if (proxy === void 0) return routed.dispatch(opts, handler);
 +			const up = reachable(proxy);
-+			if (typeof up === "boolean") return (up ? routed : direct).dispatch(opts, handler);
-+			up.then((ok) => (ok ? routed : direct).dispatch(opts, handler)).catch((error) => handler.onResponseError?.(null, error));
++			if (typeof up === "boolean") return up ? routed.dispatch(opts, wrapHandler(proxy, handler)) : direct.dispatch(opts, handler);
++			up.then((ok) => ok ? routed.dispatch(opts, wrapHandler(proxy, handler)) : direct.dispatch(opts, handler)).catch((error) => handler.onResponseError?.(null, error));
 +			return true;
 +		}
 +		async close() {
@@ -100,7 +129,7 @@ named the endpoint (`ECONNREFUSED ollama.com:443`), not the dead proxy. Now:
  * Route this process's outbound HTTP through `policy`.
 --- a/@snnh/dsh-llm-service-lite/lib/index.js
 +++ b/@snnh/dsh-llm-service-lite/lib/index.js
-@@ -2982,6 +2982,15 @@
+@@ -2982,6 +2982,18 @@
  	const url = typeof baseURL === "string" ? URL.parse(baseURL) : null;
  	if (url !== null && url.hostname !== "") target = `${url.hostname}:${url.port || (url.protocol === "https:" ? "443" : "80")}`;
  	else if (typeof root?.address === "string") target = `${root.address.includes(":") ? `[${root.address}]` : root.address}${root.port === void 0 ? "" : `:${root.port}`}`;
@@ -108,9 +137,12 @@ named the endpoint (`ECONNREFUSED ollama.com:443`), not the dead proxy. Now:
 +	// proxy every request goes through, so "ollama.com:443" is not blamed for a dead local proxy.
 +	if (url !== null && url.hostname !== "" && typeof root?.address === "string" && root.port !== void 0 && root.address !== url.hostname.replace(/^\[|\]$/gu, "")) {
 +		const at = `${root.address.includes(":") ? `[${root.address}]` : root.address}:${root.port}`;
++		const targetHost = url.hostname.replace(/^\[|\]$/gu, "").toLowerCase();
++		const isLoopback = targetHost === "localhost" || targetHost === "::1" || targetHost.startsWith("127.");
 +		const proxy = URL.parse((url.protocol === "http:" ? process.env.HTTP_PROXY ?? process.env.http_proxy : process.env.HTTPS_PROXY ?? process.env.https_proxy) ?? "");
 +		const proxyHost = proxy?.hostname.replace(/^\[|\]$/gu, "") ?? "";
-+		const viaProxy = proxy !== null && String(root.port) === (proxy.port || (proxy.protocol === "https:" ? "443" : "80")) && (proxyHost === root.address || !/^[\d.:]+$/u.test(proxyHost));
++		const proxyIsIp = proxyHost.includes(":") || /^[\d.]+$/u.test(proxyHost);
++		const viaProxy = !isLoopback && proxy !== null && String(root.port) === (proxy.port || (proxy.protocol === "https:" ? "443" : "80")) && (proxyHost === root.address || !proxyIsIp);
 +		target += viaProxy ? ` via proxy ${at}` : ` at ${at}`;
 +	}
  	const own = typeof root?.message === "string" ? redactUrls(root.message).replace(/\s+/gu, " ").trim().slice(0, 200) : "";

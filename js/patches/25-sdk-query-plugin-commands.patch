@@ -1,0 +1,12 @@
+--- a/@deepseek-ai/dsh-sdk-jsonrpc-server/lib/index.js
++++ b/@deepseek-ai/dsh-sdk-jsonrpc-server/lib/index.js
+@@ -243,6 +243,9 @@
+ 	if (descriptor === void 0) return void 0;
+ 	const builtin = builtinCommandName(descriptor);
+ 	const rawInput = separator === -1 ? "" : trimmed.slice(separator).replace(/^[^\S \t\r\n]/u, " ");
++	// DSH-Android (js patch 25): a third-party plugin's command (a definition that is not first-party, e.g.
++	// dsh-rewind's /rewind) runs as typed, as dsh's Web composer runs it; first-party ones keep the routing below.
++	if (builtin === void 0) return `/${descriptor.name}${rawInput}`;
+ 	if (builtin === "compact" && separator === -1) return `/${descriptor.name}`;
+ 	if (builtin === "permission" && separator !== -1) return `/${descriptor.name}${rawInput}`;
+ 	if (builtin === "plan" || builtin === "goal") return `/${descriptor.name}${rawInput}`;

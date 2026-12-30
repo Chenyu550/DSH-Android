@@ -51,6 +51,11 @@ const ZH = {
   'mcp-auth': p => `连接被拒绝（HTTP ${p.status}），检查令牌或请求头。`,
   'mcp-failed': p => `连接 MCP 服务失败：${p.reason}`,
   'mcp-too-many': p => `同时启用的本地 MCP 服务最多 ${p.limit} 个。`,
+  'panel-unknown-page': () => '这个面板已经不在了（插件可能已停用或更新）。',
+  'panel-unknown-node': () => '这个控件已经不在了，面板已刷新。',
+  'panel-rate-limited': () => '操作太频繁，请稍后再试。',
+  'panel-failed': p => `${p.name} 的面板出错：${p.reason}`,
+  'panel-refused': p => p.reason,
   unknown: p => `操作失败：${p.reason}`,
 }
 
@@ -97,6 +102,11 @@ const EN = {
   'mcp-auth': p => `Connection refused (HTTP ${p.status}); check the token or headers.`,
   'mcp-failed': p => `Could not connect to the MCP server: ${p.reason}`,
   'mcp-too-many': p => `At most ${p.limit} local MCP servers can be enabled at once.`,
+  'panel-unknown-page': () => 'This panel is gone (the plugin may have been turned off or updated).',
+  'panel-unknown-node': () => 'That control is gone; the panel was refreshed.',
+  'panel-rate-limited': () => 'Too many actions at once; try again in a moment.',
+  'panel-failed': p => `${p.name}'s panel failed: ${p.reason}`,
+  'panel-refused': p => p.reason,
   unknown: p => `The operation failed: ${p.reason}`,
 }
 

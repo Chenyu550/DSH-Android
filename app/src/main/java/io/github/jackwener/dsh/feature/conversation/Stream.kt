@@ -52,12 +52,12 @@ import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.unit.Constraints
-import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.role
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import io.github.jackwener.dsh.R
@@ -68,6 +68,9 @@ import io.github.jackwener.dsh.core.designsystem.Chevron
 import io.github.jackwener.dsh.core.designsystem.DButton
 import io.github.jackwener.dsh.core.designsystem.Dsh
 import io.github.jackwener.dsh.core.designsystem.DshMarkdown
+import io.github.jackwener.dsh.core.designsystem.LocalImageScope
+import io.github.jackwener.dsh.core.session.ImageScope
+import androidx.compose.runtime.CompositionLocalProvider
 import io.github.jackwener.dsh.core.designsystem.DshType
 import io.github.jackwener.dsh.core.designsystem.Fmt
 import io.github.jackwener.dsh.core.designsystem.HDivider
@@ -80,7 +83,13 @@ import io.github.jackwener.dsh.core.designsystem.Tone
 import io.github.jackwener.dsh.core.designsystem.copyText
 import io.github.jackwener.dsh.core.designsystem.elevated
 import io.github.jackwener.dsh.core.designsystem.pressable
+import io.github.jackwener.dsh.core.designsystem.readable
 import io.github.jackwener.dsh.core.session.Block
+import io.github.jackwener.dsh.core.session.CardRules
+import io.github.jackwener.dsh.feature.conversation.cards.CardHost
+import io.github.jackwener.dsh.feature.conversation.cards.LocalCardHost
+import io.github.jackwener.dsh.feature.conversation.cards.ResultCard
+import io.github.jackwener.dsh.core.session.CommandState
 import io.github.jackwener.dsh.core.session.Conversation
 import io.github.jackwener.dsh.core.session.EndReason
 import io.github.jackwener.dsh.core.session.SessionLive
@@ -128,63 +137,102 @@ fun ChatStream(
     /** Where the conversation stands among its forks: a line above its messages. */
     lineage: Lineage = Lineage(),
     onOpenSession: (String) -> Unit = {},
+    /** What result cards may do here (docs/RESULT-CARDS.md §3); null: they only open, copy and share. */
+    cards: CardHost? = null,
 ) {
     val scope = rememberCoroutineScope()
     var follow by rememberSaveable { mutableStateOf(true) }
     val atBottom by remember { derivedStateOf { !listState.canScrollForward } }
-    LaunchedEffect(atBottom) { if (atBottom) follow = true }
+    // A tap in the list (opening a step group, a long message) grows it under the finger: keep the view
+    // where the user looks until the user returns to the bottom or a new turn starts. Streaming events
+    // must NOT end the hold: they arrive every few ms and the pin below would then yank the list back
+    // to the tail, out from under a finger that is still reading what it just opened.
+    var hold by remember { mutableStateOf(false) }
+    // A finger on the list: while it is down the pin below never runs, so a streaming tail cannot
+    // scroll the list out from under the gesture.
+    var touching by remember { mutableStateOf(false) }
+    LaunchedEffect(atBottom) { if (atBottom) { follow = true; hold = false } }
     // One stream shown for another conversation (the quick panel): its latest.
     var shown by rememberSaveable { mutableStateOf(live.sessionId) }
-    LaunchedEffect(live.sessionId) { if (shown != live.sessionId) { shown = live.sessionId; follow = true } }
+    LaunchedEffect(live.sessionId) { if (shown != live.sessionId) { shown = live.sessionId; follow = true; hold = false } }
     // A drag stops following; where the scroll comes to rest (after any fling) decides.
     LaunchedEffect(listState) {
         var dragged = false
         launch { listState.interactionSource.interactions.collect { if (it is DragInteraction.Start) { dragged = true; follow = false } } }
-        snapshotFlow { listState.isScrollInProgress }.collect { scrolling -> if (!scrolling && dragged) { dragged = false; follow = !listState.canScrollForward } }
+        snapshotFlow { listState.isScrollInProgress }.collect { scrolling ->
+            if (!scrolling && dragged) {
+                dragged = false
+                val bottom = !listState.canScrollForward
+                follow = bottom
+                if (bottom) hold = false
+            }
+        }
     }
-    // A tap in the list (opening a step group, a long message) grows it under the finger: keep the view
-    // where the user looks until new content arrives.
-    var hold by remember { mutableStateOf(false) }
-    val tailKey = conv.turns.lastOrNull()?.let { it.blocks.size to it.status } to (live.running to live.steers.size)
-    LaunchedEffect(tailKey) { hold = false }
-    // Keep the tail in view while following, whatever made the content grow.
+    // The user sends something (a new turn, a steer), switches the conversation or returns to the bottom:
+    // the hold ends. Streaming and the turn's end deliberately do not clear it (see [hold]).
+    LaunchedEffect(conv.turns.size, conv.turns.lastOrNull()?.key, live.steers.size) { hold = false }
+    // Keep the tail in view while following, whatever made the content grow — but never while a finger
+    // is on the list or a drag is in flight: scrollToItem cancels an in-progress drag, which is what
+    // made the list feel stuck for seconds after a tap.
     LaunchedEffect(listState) {
-        snapshotFlow { follow && !hold && listState.canScrollForward && !listState.isScrollInProgress }.collect { pin ->
+        snapshotFlow { follow && !hold && !touching && !listState.isScrollInProgress && listState.canScrollForward }.collect { pin ->
             if (pin) listState.layoutInfo.totalItemsCount.takeIf { it > 0 }?.let { listState.scrollToItem(it - 1, Int.MAX_VALUE / 2) }
         }
     }
-    val lastIndex = conv.turns.size + live.steers.size
 
-    Box(modifier) {
-        LazyColumn(Modifier.fillMaxSize().pointerInput(Unit) { awaitEachGesture { awaitFirstDown(requireUnconsumed = false, pass = PointerEventPass.Initial); hold = true } },
+    // How this conversation's images resolve (#102): the local engine's files, or a remote computer's.
+    val context = LocalContext.current
+    val imageScope = remember(live.hostId, conv.cwd) {
+        ImageScope(live.hostId != null, java.io.File(context.filesDir, "dsh-home"), io.github.jackwener.dsh.core.platform.Workspace.home(context), conv.cwd)
+    }
+    val cardHost = cards ?: remember(live.sessionId, live.hostId) {
+        CardHost(live.sessionId, live.hostId != null, ask = null, openAutomation = null, canUndo = { false }, undo = { io.github.jackwener.dsh.core.capability.UndoLedger.Outcome.Gone })
+    }
+    CompositionLocalProvider(LocalImageScope provides imageScope, LocalCardHost provides cardHost) { Box(modifier) {
+        LazyColumn(Modifier.fillMaxSize().pointerInput(Unit) {
+            awaitEachGesture {
+                awaitFirstDown(requireUnconsumed = false, pass = PointerEventPass.Initial)
+                hold = true
+                touching = true
+                // Released (or cancelled) ends the touch; the pin may resume after this.
+                try { do { val event = awaitPointerEvent(PointerEventPass.Initial) } while (event.changes.any { it.pressed }) } finally { touching = false }
+            }
+        },
             state = listState, contentPadding = PaddingValues(horizontal = 16.dp, vertical = 16.dp)) {
-            if (!lineage.isEmpty) item(key = "lineage") { LineageRow(lineage, onOpenSession) }
+            if (!lineage.isEmpty) item(key = "lineage") { Box(Modifier.readable()) { LineageRow(lineage, onOpenSession) } }
             // Forking needs the conversation at rest (no turn running, no fork being made).
             val turnActions = actions?.takeIf { !live.running }
             items(conv.turns, key = { it.key }) { turn ->
                 val isLast = turn === conv.turns.last()
-                TurnView(turn, isLast, live, details, onInspect, onRetry, onOpenSettings, onContinue, compact,
-                    actions?.let { a -> TurnActions(a, conv.turns, turn, enabled = turnActions != null) })
+                Box(Modifier.readable()) { TurnView(turn, isLast, live, details, onInspect, onRetry, onOpenSettings, onContinue, compact,
+                    actions?.let { a -> TurnActions(a, conv.turns, turn, enabled = turnActions != null) }) }
             }
             // Sent into the running turn, not logged yet: the logged user/message takes its place.
-            items(live.steers, key = { "steer/${it.id}" }) { PendingSteer(it) }
+            items(live.steers, key = { "steer/${it.id}" }) { Box(Modifier.readable()) { PendingSteer(it) } }
             item(key = "tail") {
-                Box(Modifier.fillMaxWidth().heightIn(min = 8.dp)) {
+                Box(Modifier.readable().heightIn(min = 8.dp)) {
                     if (live.running) RunningIndicator(live, conv.turns.lastOrNull())
                 }
             }
         }
-        AnimatedVisibility(!follow && !atBottom, Modifier.align(Alignment.BottomEnd).padding(end = 16.dp, bottom = 12.dp), enter = fadeIn(), exit = fadeOut()) {
+        // A hold stops following as much as a drag does: the way back is offered either way.
+        AnimatedVisibility((!follow || hold) && !atBottom, Modifier.align(Alignment.BottomEnd).padding(end = 16.dp, bottom = 12.dp), enter = fadeIn(), exit = fadeOut()) {
             val c = Dsh.colors
             Box(Modifier.size(34.dp).elevated(CircleShape, c.borderL2).clip(CircleShape).background(c.floating)
-                .pressable({ follow = true; hold = false; scope.launch { listState.animateScrollToItem(lastIndex, Int.MAX_VALUE / 2) } }, CircleShape),
+                .pressable({
+                    follow = true; hold = false
+                    scope.launch {
+                        val target = (listState.layoutInfo.totalItemsCount - 1).coerceAtLeast(0)
+                        listState.animateScrollToItem(target, Int.MAX_VALUE / 2)
+                    }
+                }, CircleShape),
                 contentAlignment = Alignment.Center) {
                 Chevron(size = 16.dp, tint = c.labelSecondary)
                 val label = stringResource(R.string.back_to_bottom)
                 Box(Modifier.matchParentSize().semantics { contentDescription = label; role = androidx.compose.ui.semantics.Role.Button })
             }
         }
-    }
+    } }
 }
 
 @Composable
@@ -201,6 +249,18 @@ private fun TurnView(
         WorkDetails.Detailed -> true
     }
     var open by rememberSaveable(turn.key) { mutableStateOf(defaultOpen) }
+    turn.command?.let { cmd ->
+        Column(Modifier.fillMaxWidth().padding(bottom = 12.dp)) {
+            turn.user?.let { UserMessage(it, compact, null) }
+            Spacer(Modifier.height(8.dp))
+            CommandResult(cmd, live = isLast && (live.running || live.runningCommand))
+        }
+        return
+    }
+    // Result cards (docs/RESULT-CARDS.md §4): under their calls while the turn runs; then the outcomes gather under the answer.
+    val inlineCards = remember(turn) { CardRules.inline(turn) }
+    val outcomes = remember(turn) { CardRules.outcomes(turn) }
+    val turnEnd = turn.endTime.takeIf { !running }
     Column(Modifier.fillMaxWidth().padding(bottom = 12.dp)) {
         turn.user?.let { if (DshNotice.isNotice(it.text)) DshNoticeRow(it.text) else UserMessage(it, compact, actions?.takeIf { _ -> it.messageId != null }) }
         if (process.isNotEmpty()) {
@@ -208,13 +268,14 @@ private fun TurnView(
             if (!running) TurnHeader(turn, open) { open = !open }
             if (running || open) {
                 Spacer(Modifier.height(if (running) 0.dp else 12.dp))
-                ProcessBlocks(turn.key, process, running, live.sessionId, onInspect)
+                ProcessBlocks(turn.key, process, running, live.sessionId, onInspect, inlineCards, turnEnd)
             }
         }
         turn.reply?.let { reply ->
             Spacer(Modifier.height(12.dp))
-            SelectionContainer { DshMarkdown(reply.text) }
+            AssistantText(reply, selectable = true)
         }
+        if (outcomes.isNotEmpty()) TurnResults(outcomes, turnEnd)
         val end = turn.endReason
         if (turn.status == TurnStatus.Stopped && turn.error == null && !running && end != EndReason.Budget) {
             Spacer(Modifier.height(8.dp)); Tag(stringResource(R.string.stopped), Tone.Neutral)
@@ -227,7 +288,8 @@ private fun TurnView(
 
 /** Process rows: thinking/tool runs become step groups; interim assistant text renders as markdown. */
 @Composable
-private fun ProcessBlocks(turnKey: String, blocks: List<Block>, live: Boolean, sessionId: String, onInspect: (String) -> Unit) {
+private fun ProcessBlocks(turnKey: String, blocks: List<Block>, live: Boolean, sessionId: String, onInspect: (String) -> Unit,
+                          cards: Set<String>, turnEnd: Long?) {
     val segments = remember(blocks) {
         val out = mutableListOf<List<Block>>()
         var run = mutableListOf<Block>()
@@ -242,11 +304,47 @@ private fun ProcessBlocks(turnKey: String, blocks: List<Block>, live: Boolean, s
         segments.forEachIndexed { i, seg ->
             val segLive = live && i == segments.lastIndex
             when (val b = seg.first()) {
-                is Block.Text -> Box(Modifier.padding(vertical = 8.dp)) { DshMarkdown(b.text) }
+                is Block.Text -> Box(Modifier.padding(vertical = 8.dp)) { AssistantText(b, selectable = false) }
                 is Block.Compaction -> CompactionRow(b)
                 is Block.Notice -> NoticeRow(b)
-                else -> StepGroup("$turnKey/$i", seg, segLive, sessionId, onInspect)
+                else -> StepGroup("$turnKey/$i", seg, segLive, sessionId, onInspect, cards, turnEnd)
             }
+        }
+    }
+}
+
+/**
+ * What the turn produced (§4): its outcome cards (files, pictures, alarms, messages, changes, places) under the
+ * answer, where the user looks for them, even with the steps folded away.
+ */
+@Composable
+private fun TurnResults(tools: List<Block.Tool>, turnEnd: Long?) {
+    val c = Dsh.colors
+    Column(Modifier.padding(top = 12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        Text(stringResource(R.string.card_results), Modifier.semantics { heading() }, style = DshType.xxs12m, color = c.labelTertiary)
+        tools.forEach { ResultCard(it, turnEnd) }
+    }
+}
+
+/**
+ * What a plugin's "/" command answered (#100): its text as the plugin wrote it (lists, usage lines), or how it
+ * stands. [live]: the newest entry, so a command without an answer yet is still running.
+ */
+@Composable
+private fun CommandResult(b: Block.Command, live: Boolean) {
+    val c = Dsh.colors
+    val failed = b.state == CommandState.Failed
+    val running = b.state == CommandState.Running && live
+    Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            if (running) io.github.jackwener.dsh.core.designsystem.Spinner(10.dp)
+            else Box(Modifier.size(6.dp).clip(CircleShape).background(if (failed) c.error else c.labelTertiary))
+            Spacer(Modifier.width(8.dp))
+            Text(stringResource(when { running -> R.string.command_running; failed -> R.string.command_failed; else -> R.string.command_done }),
+                style = DshType.xs13, color = if (failed) c.error else c.labelTertiary)
+        }
+        b.text?.takeIf { it.isNotBlank() }?.let { text ->
+            SelectionContainer { Text(text, style = DshType.s14, color = if (failed) c.error else c.labelPrimary) }
         }
     }
 }
@@ -281,20 +379,24 @@ private fun TurnHeader(turn: Turn, open: Boolean, onToggle: () -> Unit) {
 private fun UserMessage(u: UserMsg, compact: Boolean, actions: TurnActions?) {
     val c = Dsh.colors
     val context = LocalContext.current
-    val maxW = (LocalConfiguration.current.screenWidthDp * 0.82f).dp
     var menu by remember { mutableStateOf(false) }
     val haptics = androidx.compose.ui.platform.LocalHapticFeedback.current
     val longPress = actions?.let { { haptics.performHapticFeedback(androidx.compose.ui.hapticfeedback.HapticFeedbackType.LongPress); menu = true } }
     Column(Modifier.fillMaxWidth(), horizontalAlignment = Alignment.End) {
         Box {
             Column(horizontalAlignment = Alignment.End) {
-                if (u.images > 0 || u.files > 0) {
+                // The attached images as thumbnails (#102); a remote conversation's are on its computer.
+                val thumbs = if (LocalImageScope.current.remote) emptyList() else u.imageRefs
+                if (thumbs.isNotEmpty()) AttachmentImages(thumbs, Modifier.bubbleWidth().padding(bottom = 8.dp)
+                    .then(longPress?.let { Modifier.longPress(it) } ?: Modifier), maxHeight = 160.dp, end = true)
+                val tagged = if (thumbs.isEmpty()) u.images else 0
+                if (tagged > 0 || u.files > 0) {
                     Row(Modifier.padding(bottom = 8.dp).then(longPress?.let { Modifier.longPress(it) } ?: Modifier), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                        if (u.images > 0) Tag(stringResource(R.string.images_n, u.images))
+                        if (tagged > 0) Tag(stringResource(R.string.images_n, tagged))
                         if (u.files > 0) Tag(stringResource(R.string.files_n, u.files))
                     }
                 }
-                if (u.text.isNotBlank()) UserBubble(u.text, Modifier.widthIn(max = maxW), onLongPress = longPress)
+                if (u.text.isNotBlank()) UserBubble(u.text, Modifier.bubbleWidth(), onLongPress = longPress)
             }
             if (actions != null) DMenu(menu, { menu = false }) {
                 MenuItem(stringResource(R.string.msg_edit), { menu = false; actions.edit(u) }, R.drawable.dsw_edit_outline,
@@ -313,6 +415,13 @@ private fun UserMessage(u: UserMsg, compact: Boolean, actions: TurnActions?) {
             if (actions?.enabled == true) IconBtn(R.drawable.dsw_edit_outline, { actions.edit(u) }, iconSize = 15.dp, tint = c.labelTertiary, contentDescription = stringResource(R.string.msg_edit))
         }
     }
+}
+
+/** At most 82% of the pane the message stands in (its 16 dp side margins included), however wide the screen is (#122). */
+internal fun Modifier.bubbleWidth(): Modifier = layout { m, cs ->
+    val max = if (cs.hasBoundedWidth) ((cs.maxWidth + 32.dp.roundToPx()) * 0.82f).toInt().coerceAtMost(cs.maxWidth) else cs.maxWidth
+    val p = m.measure(cs.copy(minWidth = cs.minWidth.coerceAtMost(max), maxWidth = max))
+    layout(p.width, p.height) { p.place(0, 0) }
 }
 
 /** A long press (no ripple, no tap action): the message menu. */
@@ -359,10 +468,9 @@ private const val USER_FOLD_LINES = 5
 /** A message steered into the running turn that dsh has not logged yet: the user bubble, dimmed, with its state. */
 @Composable
 private fun PendingSteer(m: SteerMessage) {
-    val maxW = (LocalConfiguration.current.screenWidthDp * 0.82f).dp
     Column(Modifier.fillMaxWidth().padding(bottom = 12.dp).alpha(0.6f), horizontalAlignment = Alignment.End) {
         if (m.images > 0) Tag(stringResource(R.string.images_n, m.images), modifier = Modifier.padding(bottom = 8.dp))
-        if (m.text.isNotBlank()) UserBubble(m.text, Modifier.widthIn(max = maxW))
+        if (m.text.isNotBlank()) UserBubble(m.text, Modifier.bubbleWidth())
         Spacer(Modifier.height(6.dp))
         Tag(stringResource(R.string.steer_pending), Tone.Neutral)
     }
@@ -419,6 +527,7 @@ private fun ErrorRow(e: TurnError, onRetry: (TurnError) -> Unit, onOpenSettings:
     }
     val message = when {
         e.kind == "no_credentials" || e.kind == "no_key" -> stringResource(R.string.err_no_key)
+        e.kind == io.github.jackwener.dsh.core.remote.RemoteErrors.KIND -> e.message
         needsSignIn -> ""
         accountQuota -> stringResource(R.string.acct_quota_desc)
         net != null -> stringResource(net.cause.message) + (net.cause.hint?.let { " " + stringResource(it) } ?: "")

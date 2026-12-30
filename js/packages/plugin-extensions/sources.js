@@ -9,8 +9,7 @@
 //       3. else the codeload tarball of the commit, its package dir repacked → file: (github)
 //          refused when the package needs a build its tree lacks (needs-build)
 //   https://…/*.tgz | *.tar.gz                           → as is                     (tarball)
-//   https://…/*.zip, /abs/x.zip, /abs/dir               → repacked tgz in staging   (file)
-//   /abs/x.tgz                                           → file:/abs/x.tgz          (file)
+//   https://…/*.zip, /abs/x.zip, /abs/x.tgz, /abs/dir    → repacked tgz in sourceDir (file)
 //   git+ssh://, git@…, ssh://, git://                    → needs-git
 // Result: { spec, kind, display, updatable, repo?, note? }. Failures throw SourceError(code, params).
 import { createHash } from 'node:crypto'
@@ -138,11 +137,14 @@ function fromArchive(bytes, staging, label) {
  * Normalize [input].
  * @param options.registry the registry asked first (for the GitHub → npm check)
  * @param options.staging directory for repacked tarballs
+ * @param options.sourceDir where tarballs pnpm keeps reading live (defaults to staging)
  * @param options.fetchImpl fetch (tests)
  */
 export async function resolveSource(input, options = {}) {
   const text = String(input ?? '').trim()
   const staging = options.staging
+  // A file: tarball is read on every later install: it lives in sourceDir, not the cache (#106).
+  const sourceDir = options.sourceDir ?? staging
   const fetchImpl = options.fetchImpl ?? fetch
   if (text === '') throw new SourceError('bad-input', { input: text })
   if (/^(git\+ssh:|ssh:|git:|git@)/i.test(text)) throw new SourceError('needs-git')
@@ -164,11 +166,10 @@ export async function resolveSource(input, options = {}) {
   if (local.startsWith('/')) {
     if (!existsSync(local)) throw new SourceError('bad-archive', { reason: 'file not found' })
     if (statSync(local).isDirectory()) {
-      const staged = stage(readLocalTree(local), staging, basename(local))
+      const staged = stage(readLocalTree(local), sourceDir, basename(local))
       return { spec: `file:${staged.file}`, kind: 'file', display: staged.manifest.name, updatable: false, note: 'directory repacked' }
     }
-    if (/\.(tgz|tar\.gz|tar)$/i.test(local)) return { spec: `file:${local}`, kind: 'file', display: basename(local), updatable: false }
-    const staged = fromArchive(readFileSync(local), staging, basename(local))
+    const staged = fromArchive(readFileSync(local), sourceDir, basename(local))
     return { spec: `file:${staged.file}`, kind: 'file', display: staged.manifest.name, updatable: false, note: 'archive repacked' }
   }
 
@@ -179,7 +180,7 @@ export async function resolveSource(input, options = {}) {
     if (/\.zip$/i.test(url.pathname)) {
       let bytes
       try { ({ bytes } = await fetchLink(text, { fetchImpl })) } catch (error) { throw new SourceError(...linkFailure(error, text)) }
-      const staged = fromArchive(bytes, staging, basename(url.pathname))
+      const staged = fromArchive(bytes, sourceDir, basename(url.pathname))
       return { spec: `file:${staged.file}`, kind: 'file', display: staged.manifest.name, updatable: false, note: 'zip repacked' }
     }
   }
@@ -269,6 +270,6 @@ async function resolveGithub(gh, options) {
   }
   const parsed = JSON.parse(pkg.data.toString('utf8'))
   checkBuilt(tree, parsed)
-  const staged = stage(tree, options.staging, `${gh.owner}/${gh.repo}`)
+  const staged = stage(tree, options.sourceDir ?? options.staging, `${gh.owner}/${gh.repo}`)
   return { spec: `file:${staged.file}`, kind: 'github', display: staged.manifest.name, updatable: false, repo: `https://github.com/${gh.owner}/${gh.repo}`, note: 'github source tree repacked' }
 }

@@ -121,8 +121,8 @@ find "$NM" \( -name '*.rej' -o -name '*.orig' \) -print -quit | grep -q . && die
 log "pruning"
 before_kb=$(du -sk "$NM" | cut -f1)
 rm_pkg() { for d in "$@"; do [[ -e "$NM/$d" ]] && rm -rf "${NM:?}/$d"; done; return 0; }
-# Big optional payloads the android profile never loads.
-rm_pkg @deepseek-ai/libreoffice-kit-wasm
+# Big optional payloads the android profile never loads (including macOS/Windows host optionalDeps when built on non-Linux hosts).
+for d in "$NM"/@deepseek-ai/libreoffice-kit-* "$NM"/@deepseek-ai/dsh-experimental-cua-*; do [[ -e "$d" ]] && rm -rf "$d"; done
 # The profile disables `llm-pi-ai` (DeepSeek-only product): pi-ai and the provider SDKs only it
 # reaches (openai, @anthropic-ai, @google/genai, @aws-sdk, @smithy, …; computed from the lockfile).
 mapfile -t pi_only < <(node "$JS_DIR/scripts/unreachable.mjs" "$STAGE/package-lock.json" @earendil-works/pi-ai)
@@ -179,7 +179,9 @@ grep -q '"@dsh-android/bundle-android"' "$NM/@deepseek-ai/dsh-official-bundles/l
 grep -q 'sdkExtensions' "$NM/@deepseek-ai/dsh-sdk-jsonrpc-server/lib/index.js" || die "SDK extension patch missing"
 grep -q 'expose-internals' "$NM/node-addon-require-builtin/lib/index.js" || die "require-builtin patch missing"
 grep -q 'promptTimeZone' "$NM/@deepseek-ai/dsh-sdk-jsonrpc-server/lib/index.js" || die "SDK prompt time-zone patch missing"
+grep -q 'js patch 25' "$NM/@deepseek-ai/dsh-sdk-jsonrpc-server/lib/index.js" || die "SDK plugin-command query patch (25) missing"
 grep -q '__dshLinkFallbackCodes' "$NM/@deepseek-ai/dsh-fs-local/lib/index.js" || die "fs-local hard-link fallback (patch 05) missing"
+grep -q 'ownedAncestor' "$NM/@deepseek-ai/dsh-attachment-local/lib/index.js" || die "attachment directory-sync patch (13) missing"
 [[ -f "$NM/@deepseek-ai/dsh-time-context/package.json" && -f "$NM/@deepseek-ai/dsh-tool-ask-user/package.json" ]] || die "time-context / ask-user packages missing"
 [[ ! -e "$NM/@earendil-works/pi-ai" && ! -e "$NM/openai" ]] || die "provider SDK prune failed"
 [[ -f "$NM/@img/sharp-wasm32/package.json" ]] || die "sharp wasm build missing"

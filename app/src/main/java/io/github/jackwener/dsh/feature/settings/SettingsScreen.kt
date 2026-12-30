@@ -15,6 +15,7 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -44,6 +45,8 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.platform.LocalConfiguration
+import androidx.compose.ui.semantics.selected
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.platform.LocalContext
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.compose.ui.res.stringResource
@@ -56,6 +59,7 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import io.github.jackwener.dsh.BuildConfig
 import io.github.jackwener.dsh.R
 import io.github.jackwener.dsh.core.session.cacheHitRate
+import io.github.jackwener.dsh.core.data.BallSize
 import io.github.jackwener.dsh.core.data.BusySend
 import io.github.jackwener.dsh.core.data.Effort
 import io.github.jackwener.dsh.core.data.ThemeMode
@@ -82,6 +86,7 @@ import io.github.jackwener.dsh.core.designsystem.SettingsRow
 import io.github.jackwener.dsh.core.designsystem.StateDot
 import io.github.jackwener.dsh.core.designsystem.Tag
 import io.github.jackwener.dsh.core.designsystem.Tone
+import io.github.jackwener.dsh.core.designsystem.readable
 import io.github.jackwener.dsh.core.engine.EngineState
 import io.github.jackwener.dsh.core.model.PermissionPreset
 import io.github.jackwener.dsh.core.model.ToolGroup
@@ -119,14 +124,15 @@ enum class SettingsSection(val label: Int, val icon: Int) {
 
 /**
  * A settings page: top bar (Back = up one level, the same as system Back) over one scrolling
- * column. Every settings page is its own destination (nav.Routes), so there is no in-page back logic.
+ * column. [onBack] null: the page stands beside the section list, which has the way back (#122).
+ * Every settings page is its own destination (nav.Routes), so there is no in-page back logic.
  */
 @Composable
-fun SettingsPage(title: String, onBack: () -> Unit, content: @Composable () -> Unit) {
+fun SettingsPage(title: String, onBack: (() -> Unit)?, content: @Composable () -> Unit) {
     Column(Modifier.fillMaxSize().background(Dsh.colors.bgBase).statusBarsPadding()) {
         DTopBar(title, onBack)
         // IME insets first so focused fields and their buttons stay above the keyboard.
-        Column(Modifier.fillMaxSize().imePadding().verticalScroll(rememberScrollState()).navigationBarsPadding().padding(horizontal = 16.dp).padding(bottom = 24.dp)) {
+        Column(Modifier.fillMaxSize().imePadding().verticalScroll(rememberScrollState()).readable().navigationBarsPadding().padding(horizontal = 16.dp).padding(bottom = 24.dp)) {
             content()
         }
     }
@@ -139,9 +145,19 @@ fun SettingsIndexScreen(onBack: () -> Unit, open: (Route) -> Unit, vm: SettingsV
         SettingsIndex(vm.settings.collectAsStateWithLifecycle().value.extUpdateBadge) { open(SectionRoute(it)) }
     }
 
+/** The section list beside the open settings page on a wide window (#122); its scroll position is shared by all of them. */
+@Composable
+fun SettingsIndexPane(selected: SettingsSection, onBack: () -> Unit, onOpen: (SettingsSection) -> Unit, modifier: Modifier = Modifier, vm: SettingsViewModel = hiltViewModel()) =
+    Column(modifier.fillMaxHeight().background(Dsh.colors.sidebar).statusBarsPadding()) {
+        DTopBar(stringResource(R.string.settings), onBack)
+        Column(Modifier.fillMaxSize().verticalScroll(vm.indexScroll).navigationBarsPadding().padding(horizontal = 12.dp).padding(bottom = 24.dp)) {
+            SettingsIndex(vm.settings.collectAsStateWithLifecycle().value.extUpdateBadge, selected, onOpen)
+        }
+    }
+
 /** One settings section page; its sub-pages are opened with [open]. [onTop]: the current page (sheets show on one page only). */
 @Composable
-fun SettingsSectionScreen(section: SettingsSection, onBack: () -> Unit, open: (Route) -> Unit, onTop: Boolean = true, vm: SettingsViewModel = hiltViewModel()) =
+fun SettingsSectionScreen(section: SettingsSection, onBack: (() -> Unit)?, open: (Route) -> Unit, onTop: Boolean = true, vm: SettingsViewModel = hiltViewModel()) =
     SettingsPage(stringResource(section.label), onBack) {
         when (section) {
             SettingsSection.Account -> {
@@ -183,12 +199,12 @@ fun ModeScreen(route: ModeRoute, onBack: () -> Unit, onReplace: (String) -> Unit
 }
 
 @Composable
-private fun SettingsIndex(extUpdates: Int, onOpen: (SettingsSection) -> Unit) {
+private fun SettingsIndex(extUpdates: Int, selected: SettingsSection? = null, onOpen: (SettingsSection) -> Unit) {
     val c = Dsh.colors
     Spacer(Modifier.height(8.dp))
     SettingsCard {
         SettingsSection.entries.forEachIndexed { i, s ->
-            SettingsRow(stringResource(s.label), divider = i > 0, onClick = { onOpen(s) },
+            Box(if (s == selected) Modifier.background(c.sidebarActive).semantics { this.selected = true } else Modifier) { SettingsRow(stringResource(s.label), divider = i > 0, onClick = { onOpen(s) },
                 leading = { DIcon(s.icon, size = 18.dp, tint = c.labelSecondary) },
                 trailing = {
                     Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
@@ -196,7 +212,7 @@ private fun SettingsIndex(extUpdates: Int, onOpen: (SettingsSection) -> Unit) {
                         if (s == SettingsSection.Extensions && extUpdates > 0) Tag(stringResource(R.string.ext_updates_badge, extUpdates), Tone.Info)
                         DIcon(R.drawable.dsw_chevron_right_outline, size = 14.dp, tint = c.labelTertiary)
                     }
-                })
+                }) }
         }
     }
 }
@@ -263,6 +279,10 @@ private fun GeneralSection(vm: SettingsViewModel, onAddProvider: (String) -> Uni
             trailing = { DSwitch(s.floatingBall && canOverlay, { on -> if (on && !canOverlay) openOverlay() else { wantBall = false; vm.setBall(on) } }) })
         if (s.floatingBall && canOverlay) SettingsRow(stringResource(R.string.ball_status_setting), stringResource(R.string.ball_status_setting_desc),
             trailing = { DSwitch(s.ballStatus, { vm.setBallStatus(it) }) })
+        if (s.floatingBall && canOverlay) SettingsRow(stringResource(R.string.ball_size_setting), stringResource(R.string.ball_size_setting_desc), stacked = true) {
+            Segmented(listOf(stringResource(R.string.ball_size_small), stringResource(R.string.ball_size_medium), stringResource(R.string.ball_size_large)),
+                s.ballSize.ordinal, { vm.setBallSize(BallSize.entries[it]) })
+        }
         SettingsRow(stringResource(R.string.default_assistant), stringResource(R.string.default_assistant_desc), onClick = { vm.openAssistantSettings(context) },
             trailing = {
                 Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
@@ -577,7 +597,7 @@ private fun AboutSection(vm: SettingsViewModel) {
 }
 
 /**
- * 兼容模式 (`--jitless`, on by itself after repeated native crashes) and 引擎启动参数 (#66), an
+ * 兼容模式 (no JS JIT code, on by itself after repeated native crashes) and 引擎启动参数 (#66), an
  * advanced field behind a row: the options are checked as typed and a refused one is named.
  * Both apply when the engine next starts (an idle engine restarts for them).
  */
@@ -585,10 +605,10 @@ private fun AboutSection(vm: SettingsViewModel) {
 private fun EngineOptionRows(vm: SettingsViewModel) {
     val c = Dsh.colors
     val s by vm.settings.collectAsStateWithLifecycle()
-    val auto = s.engineJitless == null && s.engineJitlessAutoAt > 0
-    val desc = stringResource(R.string.engine_jitless_desc) + if (auto) "\n" + stringResource(R.string.engine_jitless_auto,
-        java.text.DateFormat.getDateTimeInstance(java.text.DateFormat.SHORT, java.text.DateFormat.SHORT).format(java.util.Date(s.engineJitlessAutoAt))) else ""
-    SettingsRow(stringResource(R.string.engine_jitless), desc, trailing = { DSwitch(s.engineJitlessOn, { vm.setEngineJitless(it) }) })
+    val auto = s.engineCompat == null && s.engineCompatAutoAt > 0
+    val desc = stringResource(R.string.engine_compat_desc) + if (auto) "\n" + stringResource(R.string.engine_compat_auto,
+        java.text.DateFormat.getDateTimeInstance(java.text.DateFormat.SHORT, java.text.DateFormat.SHORT).format(java.util.Date(s.engineCompatAutoAt))) else ""
+    SettingsRow(stringResource(R.string.engine_compat), desc, trailing = { DSwitch(s.engineCompatOn, { vm.setEngineCompat(it) }) })
     var open by rememberSaveable { mutableStateOf(s.engineNodeOptions.isNotEmpty()) }
     SettingsRow(stringResource(R.string.set_engine_options), s.engineNodeOptions.ifEmpty { stringResource(R.string.set_engine_options_none) },
         onClick = { open = !open }, trailing = { DIcon(if (open) R.drawable.dsw_chevron_up_outline else R.drawable.dsw_chevron_down_outline, size = 14.dp, tint = c.labelTertiary) })
@@ -671,9 +691,9 @@ fun NotificationAppsScreen(onBack: () -> Unit, vm: SettingsViewModel = hiltViewM
     var q by remember { mutableStateOf("") }
     Column(Modifier.fillMaxSize().background(c.bgBase).statusBarsPadding().imePadding()) {
         DTopBar(stringResource(R.string.notification_apps), onBack)
-        Box(Modifier.padding(horizontal = 16.dp, vertical = 4.dp)) { DInput(q, { q = it }, placeholder = stringResource(R.string.search)) }
+        Box(Modifier.readable().padding(horizontal = 16.dp, vertical = 4.dp)) { DInput(q, { q = it }, placeholder = stringResource(R.string.search)) }
         if (loaded == null) Box(Modifier.fillMaxWidth().padding(32.dp), contentAlignment = Alignment.Center) { io.github.jackwener.dsh.core.designsystem.Spinner(20.dp) }
-        LazyColumn(Modifier.fillMaxSize().padding(horizontal = 16.dp).navigationBarsPadding()) {
+        LazyColumn(Modifier.readable().fillMaxSize().padding(horizontal = 16.dp).navigationBarsPadding()) {
             items(apps.filter { q.isBlank() || it.first.contains(q, true) || it.second.contains(q, true) }, key = { it.second }) { (label, pkg) ->
                 SettingsRow(label, pkg, trailing = { DSwitch(pkg !in s.notificationBlocked, { vm.toggleNotificationApp(pkg) }) })
             }
@@ -696,7 +716,7 @@ fun Onboarding(showKey: Boolean, onShowKey: (Boolean) -> Unit, onDone: () -> Uni
     val context = LocalContext.current
     var key by remember { mutableStateOf("") }
     LaunchedEffect(accountState.signedIn) { if (accountState.signedIn) onDone() }
-    Column(Modifier.fillMaxSize().background(c.bgBase).statusBarsPadding().navigationBarsPadding().imePadding().verticalScroll(rememberScrollState()).padding(24.dp),
+    Column(Modifier.fillMaxSize().background(c.bgBase).statusBarsPadding().navigationBarsPadding().imePadding().verticalScroll(rememberScrollState()).readable(OnboardingWidth).padding(24.dp),
         verticalArrangement = Arrangement.Center, horizontalAlignment = Alignment.CenterHorizontally) {
         Spacer(Modifier.height(48.dp))
         Row(verticalAlignment = Alignment.CenterVertically) {
@@ -737,6 +757,9 @@ fun Onboarding(showKey: Boolean, onShowKey: (Boolean) -> Unit, onDone: () -> Uni
         Text(stringResource(R.string.onb_disclaimer), style = DshType.xxs12, color = c.labelTertiary, textAlign = androidx.compose.ui.text.style.TextAlign.Center)
     }
 }
+
+/** Onboarding's cards: one short column, also on a tablet. */
+internal val OnboardingWidth = 520.dp
 
 @Composable
 private fun HDividerSpaced() = io.github.jackwener.dsh.core.designsystem.HDivider(Modifier.padding(vertical = 4.dp))

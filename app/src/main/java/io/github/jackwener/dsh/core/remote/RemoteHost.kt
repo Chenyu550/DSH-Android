@@ -46,16 +46,30 @@ data class RemoteHost(
 }
 
 object RemoteAddress {
-    /** The host as typed, minus IPv6 brackets: what the socket connects to. */
-    fun normalize(host: String): String = host.trim().removePrefix("[").removeSuffix("]")
+    /** The host as typed, minus matched IPv6 brackets: what the socket connects to. */
+    fun normalize(host: String): String {
+        val t = host.trim()
+        return if (t.startsWith('[') && t.endsWith(']')) t.substring(1, t.length - 1) else t
+    }
 
     fun display(host: String): String = normalize(host).let { if (':' in it) "[$it]" else it }
 
-    /** A plausible host: an IPv4/IPv6 literal or a DNS name (no spaces, no scheme, no path). */
+    /** A plausible host: an IPv4/IPv6 literal or a DNS name (no spaces, no scheme, no path, no host:port). */
     fun valid(host: String): Boolean {
-        val h = normalize(host)
+        val t = host.trim()
+        val bracketed = t.startsWith('[') || t.endsWith(']')
+        if (bracketed && !(t.startsWith('[') && t.endsWith(']'))) return false
+        val h = normalize(t)
         if (h.isEmpty() || h.length > 253) return false
-        if (':' in h) return h.all { it.isLetterOrDigit() || it == ':' || it == '.' || it == '%' }
+        if (':' in h) {
+            val pct = h.indexOf('%')
+            val addr = if (pct >= 0) h.substring(0, pct) else h
+            val zone = if (pct >= 0) h.substring(pct + 1) else null
+            if (addr.count { it == ':' } < 2 || !addr.all { it in '0'..'9' || it in 'a'..'f' || it in 'A'..'F' || it == ':' || it == '.' }) return false
+            if (zone != null && (zone.isEmpty() || !zone.all { it.isLetterOrDigit() || it == '.' || it == '_' || it == '-' })) return false
+            return true
+        }
+        if (bracketed) return false
         return h.all { it.isLetterOrDigit() || it == '-' || it == '.' || it == '_' } && !h.startsWith('.') && !h.startsWith('-')
     }
 }

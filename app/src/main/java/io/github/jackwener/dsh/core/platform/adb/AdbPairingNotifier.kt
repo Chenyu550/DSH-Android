@@ -13,9 +13,7 @@ import dagger.hilt.android.EntryPointAccessors
 import dagger.hilt.components.SingletonComponent
 import io.github.jackwener.dsh.R
 import io.github.jackwener.dsh.core.platform.Notifications
-import kotlinx.coroutines.CoroutineScope
-import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.launch
+import kotlinx.coroutines.withTimeoutOrNull
 
 /**
  * The pairing notification (#71), the way Shizuku does it: Android closes the "pair with code"
@@ -89,10 +87,11 @@ class AdbPairingReceiver : BroadcastReceiver() {
             ACTION_CANCEL -> adb.cancelPairing()
             ACTION_CODE -> {
                 val code = RemoteInput.getResultsFromIntent(intent)?.getCharSequence(AdbPairingNotifier.KEY_CODE)?.toString().orEmpty()
-                val port = intent.getIntExtra(EXTRA_PORT, 0).takeIf { it > 0 }
+                val port = intent.getIntExtra(EXTRA_PORT, 0).takeIf { it in 1..65535 }
                 val pending = goAsync()
-                CoroutineScope(Dispatchers.IO).launch {
-                    try { adb.pair(code, port) } finally { pending.finish() }
+                val job = adb.pairInBackground(code, port)
+                adb.launchAsync {
+                    try { withTimeoutOrNull(8_500) { job.join() } } finally { pending.finish() }
                 }
             }
         }

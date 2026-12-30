@@ -85,3 +85,32 @@ test('termux_run (the user\'s Termux, #68) gets the hardline floor, judged from 
     assert.equal(guards[0]({ name: 'termux_run', arguments: args }), undefined, JSON.stringify(args))
   }
 })
+
+test('read-only refuses a sensitive device read before the conversation-wide auto-allow', async () => {
+  process.env.DSH_HOME = mkdtempSync(join(tmpdir(), 'guard-readonly-'))
+  const agent = { id: 'a1', session: { id: 's1', header: {} } }
+  const bridge = { descriptorOf: name => (name === 'location_get' || name === 'clipboard_get' ? { risk: 'sensitive' } : undefined) }
+  const { ctx, listeners } = fakeContext({ agents: { list: () => [agent] }, androidBridge: bridge })
+  apply(ctx, { ledgerPath: join(process.env.DSH_HOME, 'budget.json') })
+  const resolve = listeners.get('sdk-extensions/resolve')[0]
+  const permission = resolve('android/session/permission')
+  const pre = listeners.get('tools/pre-execute')[0]
+  const ask = async () => ({ kind: 'ask', reason: 'Android system tool "location_get" (risk: sensitive) wants to run' })
+  const run = name => pre({ name, arguments: {}, agent, callId: 'c' }, ask)
+
+  // 仅可查看: the sensitive auto-allow must not short-circuit the read-only refusal.
+  permission({ sessionId: 's1', preset: 'read-only' })
+  for (const name of ['location_get', 'clipboard_get']) {
+    const d = await run(name)
+    assert.equal(d.kind, 'deny', name)
+    assert.match(d.reason, /仅可查看/, name)
+  }
+
+  // 操作需确认 and 完全访问 keep the documented conversation-wide auto-allow.
+  for (const preset of ['workspace-write', 'danger-full-access']) {
+    permission({ sessionId: 's1', preset })
+    for (const name of ['location_get', 'clipboard_get']) {
+      assert.deepEqual(await run(name), { kind: 'allow' }, `${preset} ${name}`)
+    }
+  }
+})

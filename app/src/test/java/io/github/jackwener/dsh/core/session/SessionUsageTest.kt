@@ -65,6 +65,13 @@ class SessionUsageTest {
         assertEquals(Usage(uncached = 4600, output = 360), u.total)
         assertEquals(Usage(uncached = 500, output = 50), u.subagents)
         assertEquals(Usage(uncached = 4100, output = 310), u.models.first { it.ref?.model == "deepseek-flash" }.usage)
+        // A compaction/summary that names its own provider/model credits that model, not the previous turn's.
+        val ownModel = UsageMeter.session(listOf(
+            message(1, 1, 100, 10),
+            ev("compaction/summary", """{"compactionId":"y","provider":"kimi","model":"kimi-k3","usage":{"inputTokens":200,"outputTokens":20}}"""),
+        ))
+        assertEquals(Usage(uncached = 100, output = 10), ownModel.models.first { it.ref?.model == "deepseek-flash" }.usage)
+        assertEquals(Usage(uncached = 200, output = 20), ownModel.models.first { it.ref?.model == "kimi-k3" }.usage)
     }
 
     @Test fun eventsWithoutUsageCountNothing() {
@@ -91,8 +98,12 @@ class SessionUsageTest {
         val cost = SessionCost.of(usage) { SessionCost.priceOf(it, st, remote = false) }
         assertEquals(mapOf("¥" to 2.0, "$" to 2.0), cost.amounts)
         assertEquals(listOf(ModelRef("other", "m")), cost.unpriced.map { it.usage.ref })
-        // A computer's routes are its own: only DeepSeek models are priced for a remote conversation.
-        val remote = SessionCost.of(usage) { SessionCost.priceOf(it, st, remote = true) }
+        // A computer's routes are its own: only DeepSeek models (both official and account routes) are priced for a remote conversation.
+        val remoteUsage = UsageMeter.session(listOf(
+            message(1, 1, 1_000_000, 0, provider = "deepseek-account"),
+            message(1, 2, 0, 1_000_000, provider = "kimi", model = "kimi-k3"),
+        ))
+        val remote = SessionCost.of(remoteUsage) { SessionCost.priceOf(it, st, remote = true) }
         assertEquals(mapOf("¥" to 2.0), remote.amounts)
     }
 

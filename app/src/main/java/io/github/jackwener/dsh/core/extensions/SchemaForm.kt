@@ -89,7 +89,7 @@ object SchemaForm {
                 v is JsonPrimitive && v !is JsonNull && v.isString -> FormField.Text(path, key, null, l, null, multiline = '\n' in v.content || v.content.length > 80)
                 v is JsonPrimitive && v.booleanOrNull != null -> FormField.Toggle(path, key, null, l, v.booleanOrNull)
                 v is JsonPrimitive && v.doubleOrNull != null -> FormField.Number(path, key, null, l, null, integer = v.longOrNull != null)
-                v is JsonArray && v.all { it is JsonPrimitive && it !is JsonNull && it.isString } -> FormField.StringList(path, key, null, l, null)
+                v is JsonArray && v.isNotEmpty() && v.all { it is JsonPrimitive && it !is JsonNull && it.isString } -> FormField.StringList(path, key, null, l, null)
                 // `!!js` expressions arrive as {__jsExpr}: kept whole, as JSON.
                 v is JsonObject && v.isNotEmpty() && "__jsExpr" !in v && depth < 4 -> FormField.Group(path, key, null, l, v.map { (k, sub) -> of(k, sub, path + k, depth + 1) }, collapsed = depth > 0)
                 else -> FormField.Raw(path, key, null, l)
@@ -256,7 +256,7 @@ object SchemaForm {
     fun parseNumber(text: String, field: FormField.Number): Result<JsonPrimitive?> {
         val t = text.trim()
         if (t.isEmpty()) return Result.success(null)
-        val n = t.toDoubleOrNull() ?: return Result.failure(IllegalArgumentException("not a number"))
+        val n = t.toDoubleOrNull()?.takeIf { it.isFinite() } ?: return Result.failure(IllegalArgumentException("not a number"))
         if (field.integer && n % 1.0 != 0.0) return Result.failure(IllegalArgumentException("not an integer"))
         if (field.min != null && n < field.min) return Result.failure(IllegalArgumentException("min ${field.min}"))
         if (field.max != null && n > field.max) return Result.failure(IllegalArgumentException("max ${field.max}"))

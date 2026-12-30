@@ -222,6 +222,9 @@ class CapabilityHub @Inject constructor(
         } finally {
             _live.update { it - liveKey }
         }
+        // The user's card stays on the phone (docs/RESULT-CARDS.md §1): an app/card record, never in the bridge reply.
+        result?.card?.let { card -> if (sessionId.isNotEmpty() && callId.isNotEmpty()) runCatching { sessions.get().recordCard(sessionId, callId, name, card) }
+            .onFailure { if (it is CancellationException) throw it; Log.w(TAG, "card of $name not recorded", it) } }
         return result ?: call.waitingFor.let { waiting ->
             if (waiting != null) ToolResult.error("waiting_for_user",
                 "Still waiting for the user to $waiting after ${budgetMs / 1000}s, so the call was cancelled and nothing was done. " +
@@ -288,7 +291,9 @@ class CapabilityHub @Inject constructor(
                         return ToolResult.error("permission_missing", "Missing permission: ${e.what}. The user declined to grant it; continue without this capability or explain what is needed.")
                 }
             }
-            result.also { r -> ShotStore.save(context, sessionId, call.callId, r.content.filterIsInstance<Content.Image>()) }
+            val shots = ShotStore.save(context, sessionId, call.callId, result.content.filterIsInstance<Content.Image>())
+            // Captures are the point of these tools: their image becomes a Media card (the file is already in the card folder).
+            if (result.card == null && result.ok && name in MEDIA_TOOLS && shots.isNotEmpty()) result.withCard(mediaCard(sessionId, shots.first())) else result
         } catch (e: CancellationException) {
             // Our own cancellation (cancel / stop / deadline) propagates; a timeout inside the tool is a failure.
             currentCoroutineContext().ensureActive()
@@ -301,21 +306,33 @@ class CapabilityHub @Inject constructor(
         }
     }
 
-    private fun encode(r: ToolResult) = buildJsonObject {
-        put("ok", r.ok)
-        putJsonArray("content") {
-            r.content.forEach { c -> addJsonObject {
-                when (c) {
-                    is Content.Text -> { put("type", "text"); put("text", c.text) }
-                    is Content.Image -> { put("type", "image"); put("mimeType", c.mimeType); put("data", c.base64) }
-                }
-            } }
-        }
-        if (!r.ok) putJsonObject("error") { put("code", r.errorCode ?: "failed"); put("message", r.errorMessage ?: "") }
+    private fun mediaCard(sessionId: String, file: String): Card.Media {
+        val o = android.graphics.BitmapFactory.Options().apply { inJustDecodeBounds = true }
+        ShotStore.file(context, sessionId, file)?.let { runCatching { android.graphics.BitmapFactory.decodeFile(it.path, o) } }
+        return Card.Media(file, width = o.outWidth.coerceAtLeast(0), height = o.outHeight.coerceAtLeast(0), actions = listOf(CardAction.Play, CardAction.Share()))
     }
 
     companion object {
         private const val TAG = "CapabilityHub"
+        /** Tools whose image result is shown as a Media card. */
+        private val MEDIA_TOOLS = setOf("screen_capture", "browser_screenshot")
+
+        /**
+         * The `capability/invoke` reply: what the model sees (content, error). Nothing else of the [ToolResult]
+         * (card, outcome, screen) ever leaves the app (CardIsolationTest).
+         */
+        fun encode(r: ToolResult) = buildJsonObject {
+            put("ok", r.ok)
+            putJsonArray("content") {
+                r.content.forEach { c -> addJsonObject {
+                    when (c) {
+                        is Content.Text -> { put("type", "text"); put("text", c.text) }
+                        is Content.Image -> { put("type", "image"); put("mimeType", c.mimeType); put("data", c.base64) }
+                    }
+                } }
+            }
+            if (!r.ok) putJsonObject("error") { put("code", r.errorCode ?: "failed"); put("message", r.errorMessage ?: "") }
+        }
 
         /** [t]'s descriptor as `capability/list` sends it. */
         fun listed(t: Tool): ToolDescriptor =

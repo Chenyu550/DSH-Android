@@ -89,9 +89,12 @@ class CloudSpeech @Inject constructor(
         @SuppressLint("MissingPermission")
         private suspend fun record(): ByteArray? {
             val min = AudioRecord.getMinBufferSize(RATE, AudioFormat.CHANNEL_IN_MONO, AudioFormat.ENCODING_PCM_16BIT)
-            val rec = runCatching { AudioRecord(MediaRecorder.AudioSource.VOICE_RECOGNITION, RATE, AudioFormat.CHANNEL_IN_MONO, AudioFormat.ENCODING_PCM_16BIT, maxOf(min, FRAME * 4)) }
-                .getOrNull()?.takeIf { it.state == AudioRecord.STATE_INITIALIZED }
-                ?: run { listener.onError(VoiceError.Audio); return null }
+            val rec = runCatching { AudioRecord(MediaRecorder.AudioSource.VOICE_RECOGNITION, RATE, AudioFormat.CHANNEL_IN_MONO, AudioFormat.ENCODING_PCM_16BIT, maxOf(min, FRAME * 4)) }.getOrNull()
+            if (rec == null || rec.state != AudioRecord.STATE_INITIALIZED) {
+                runCatching { rec?.release() }
+                listener.onError(VoiceError.Audio)
+                return null
+            }
             val ep = Endpointer()
             val out = ByteArrayOutputStream()
             var ended: Endpointer.Decision = Endpointer.Decision.Continue
@@ -114,7 +117,7 @@ class CloudSpeech @Inject constructor(
                 runCatching { rec.stop() }
                 rec.release()
             }
-            if (!ep.heard || ended == Endpointer.Decision.NoSpeech) { listener.onError(VoiceError.NoMatch); return null }
+            if ((!ep.heard && !(stopRequested && out.size() > 0)) || ended == Endpointer.Decision.NoSpeech) { listener.onError(VoiceError.NoMatch); return null }
             return out.toByteArray()
         }
     }

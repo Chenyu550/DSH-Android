@@ -29,7 +29,18 @@ request. Now:
  		systemPromptUpdate: capabilities.systemPromptUpdate,
  		toolUpdate: capabilities.toolUpdate,
  		tools: capabilities.tools ?? true,
-@@ -4372,9 +4374,15 @@
+@@ -4313,7 +4315,9 @@
+ 	if (entry === void 0 || entry.type !== "reasoning" || entry.item === void 0) return void 0;
+ 	try {
+ 		const parsed = JSON.parse(entry.item);
+-		if (typeof parsed === "object" && parsed !== null && !Array.isArray(parsed) && parsed["type"] === "reasoning") return parsed;
++		// DSH-Android (patch 23): a reasoning item without `encrypted_content` (e.g. saved before
++		// encrypted replay) is refused by OpenAI Responses with `store: false` (#84).
++		if (typeof parsed === "object" && parsed !== null && !Array.isArray(parsed) && parsed["type"] === "reasoning" && typeof parsed["encrypted_content"] === "string" && parsed["encrypted_content"].length > 0) return parsed;
+ 	} catch (_malformedReplayItem) {}
+ }
+ /** The reasoning pre-items one assistant turn contributes, in block order. */
+@@ -4372,9 +4376,15 @@
  			continue;
  		}
  		if (message.role === "tool") continue;
@@ -47,7 +58,7 @@ request. Now:
  		const text = textOf(message);
  		if (text.length > 0) {
  			const itemId = replayed?.find((entry) => entry.type === "text")?.itemId;
-@@ -4457,7 +4465,8 @@
+@@ -4457,7 +4467,8 @@
  		...model.thinkingStyle === "thinking" || model.thinkingStyle === "fixed" ? { reasoning: { effort: "none" } } : {},
  		includeEncrypted: false
  	};
@@ -57,7 +68,7 @@ request. Now:
  	return {
  		reasoning: {
  			effort: level.effort,
-@@ -4802,14 +4811,17 @@
+@@ -4802,14 +4813,17 @@
  		const authoritative = kind === "text" ? messageItemText(item) : reasoningItemText(item);
  		const existing = (key === void 0 ? void 0 : slots.get(key)) ?? (itemId === void 0 ? void 0 : byItemId.get(itemId));
  		if (existing === void 0) {

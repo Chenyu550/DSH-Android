@@ -1,0 +1,18 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="panel_section">Панели</string>
+    <string name="drawer_panels">Панели плагинов</string>
+    <string name="panel_engine_restarting">Движок перезапускается; панель обновится, когда он вернётся</string>
+    <string name="panel_engine_failed">Движок не запущен; панелью пока нельзя пользоваться</string>
+    <string name="panel_engine_starting">Запуск движка…</string>
+    <string name="panel_gone_title">Панель недоступна</string>
+    <string name="panel_gone_desc">Плагин, который её предоставляет, отключён, удалён или перезагружается. Когда он вернётся, панель откроется здесь снова.</string>
+    <string name="panel_error_title">Панель недоступна</string>
+    <string name="panel_truncated">Слишком много содержимого; показана только первая часть.</string>
+    <string name="panel_unsupported">не поддерживается: %1$s</string>
+    <string name="panel_secret_set">Задано (введите новое значение, чтобы заменить)</string>
+    <string name="err_panel_unknown_page">Этой панели больше нет (плагин мог быть отключён или обновлён).</string>
+    <string name="err_panel_unknown_node">Этого элемента больше нет; панель обновлена.</string>
+    <string name="err_panel_rate_limited">Слишком много действий подряд; попробуйте чуть позже.</string>
+    <string name="err_panel_failed">Ошибка панели плагина.</string>
+</resources>

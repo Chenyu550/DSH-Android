@@ -54,8 +54,10 @@ class ConfigEditor(
     val state: StateFlow<State> = _state.asStateFlow()
     private var saveJob: Job? = null
     private var overridden: List<String> = emptyList()
+    private val parseErrors = LinkedHashMap<String, String>()
 
     fun load() = scope.launch {
+        parseErrors.clear()
         _state.value = try {
             val r: ConfigGetResult = client.configGet(entryId)
             when {
@@ -74,21 +76,29 @@ class ConfigEditor(
 
     /** Sets one field ([value] null = back to its default) and saves after [debounceMs]. */
     fun set(path: List<String>, value: JsonElement?) {
+        val key = path.joinToString(".")
+        parseErrors.remove(key)
         _state.update {
             val next = SchemaForm.withValue(it.value, path, value)
             // The whole config edited as JSON: an inferred form follows its new keys.
-            it.copy(value = next, errors = it.errors - path.joinToString("."), saved = false,
+            it.copy(value = next, errors = (it.errors - key) + parseErrors, saved = false,
                 fields = if (it.inferred && path.isEmpty()) SchemaForm.inferred(next, overridden) else it.fields,
                 revision = if (path.isEmpty()) it.revision + 1 else it.revision)
         }
         saveJob?.cancel()
-        saveJob = scope.launch { delay(debounceMs); save() }
+        if (parseErrors.isEmpty()) saveJob = scope.launch { delay(debounceMs); save() }
     }
 
-    /** A field whose text does not parse: shown in place, nothing saved. */
-    fun invalid(path: List<String>, message: String) = _state.update { it.copy(errors = it.errors + (path.joinToString(".") to message)) }
+    /** A field whose text does not parse: cancel any pending debounced save and keep the error visible. */
+    fun invalid(path: List<String>, message: String) {
+        val key = path.joinToString(".")
+        parseErrors[key] = message
+        saveJob?.cancel()
+        _state.update { it.copy(errors = it.errors + (key to message), saved = false) }
+    }
 
     suspend fun save() {
+        if (parseErrors.isNotEmpty()) return
         val value = _state.value.value
         _state.update { it.copy(saving = true) }
         val errors: List<FieldError> = try {
@@ -97,8 +107,8 @@ class ConfigEditor(
             listOf(FieldError("", e.error.message.ifEmpty { e.error.code }))
         }
         _state.update { s ->
-            s.copy(saving = false, saved = errors.isEmpty(),
-                errors = errors.associate { normalizePath(it.path) to it.message })
+            val merged = errors.associate { normalizePath(it.path) to it.message } + parseErrors
+            s.copy(saving = false, saved = merged.isEmpty(), errors = merged)
         }
     }
 

@@ -1,0 +1,19 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Plugin panels (#103): native pages plugins declare, drawn by the app. -->
+<resources>
+    <string name="panel_section">面板</string>
+    <string name="drawer_panels">插件面板</string>
+    <string name="panel_engine_restarting">引擎正在重启，回来后面板会自动刷新</string>
+    <string name="panel_engine_failed">引擎没有运行，面板暂时不能操作</string>
+    <string name="panel_engine_starting">正在启动引擎…</string>
+    <string name="panel_gone_title">面板已不可用</string>
+    <string name="panel_gone_desc">提供它的插件已停用、卸载或正在重新加载。插件恢复后这里会自动打开。</string>
+    <string name="panel_error_title">面板暂时不可用</string>
+    <string name="panel_truncated">内容太多，只显示了前一部分。</string>
+    <string name="panel_unsupported">不支持的控件：%1$s</string>
+    <string name="panel_secret_set">已设置（输入新值可替换）</string>
+    <string name="err_panel_unknown_page">这个面板已经不在了（插件可能已停用或更新）。</string>
+    <string name="err_panel_unknown_node">这个控件已经不在了，面板已刷新。</string>
+    <string name="err_panel_rate_limited">操作太频繁，请稍后再试。</string>
+    <string name="err_panel_failed">插件面板出错。</string>
+</resources>

@@ -1,6 +1,8 @@
 package io.github.jackwener.dsh.service
 
+import io.github.jackwener.dsh.core.capability.Card
 import io.github.jackwener.dsh.core.capability.LiveCall
+import io.github.jackwener.dsh.core.session.CardRules
 import io.github.jackwener.dsh.core.session.Block
 import io.github.jackwener.dsh.core.session.LoggedEvent
 import io.github.jackwener.dsh.core.session.Projector
@@ -21,7 +23,8 @@ sealed interface CapsuleStatus {
     data class NeedsYou(val need: Need, val detail: String?) : CapsuleStatus
     /** [step]: the tool executing now (null: the model is thinking); [background]: the turn works on its agent screen. */
     data class Working(val step: Block.Tool?, val background: Boolean) : CapsuleStatus
-    data class Ended(val end: End) : CapsuleStatus
+    /** [result]: the turn's last outcome card (docs/RESULT-CARDS.md §4), said in one line when it finished. */
+    data class Ended(val end: End, val result: Card? = null) : CapsuleStatus
 }
 
 /** Status selection for the floating ball's capsule and the control border (FloatingBallService). */
@@ -61,7 +64,8 @@ object AgentStatus {
         if (!live.running) return when (turn?.status) {
             null, TurnStatus.Running, TurnStatus.Steered -> null
             // Work left (open todos, the continuation cap): not "done".
-            TurnStatus.Completed -> CapsuleStatus.Ended(if (turn.endReason?.continuable == true) CapsuleStatus.End.Stopped else CapsuleStatus.End.Done)
+            TurnStatus.Completed -> if (turn.endReason?.continuable == true) CapsuleStatus.Ended(CapsuleStatus.End.Stopped)
+                else CapsuleStatus.Ended(CapsuleStatus.End.Done, CardRules.outcomes(turn).lastOrNull()?.card)
             TurnStatus.Stopped -> CapsuleStatus.Ended(CapsuleStatus.End.Stopped)
             TurnStatus.Failed, TurnStatus.MaxTokens -> CapsuleStatus.Ended(CapsuleStatus.End.Failed)
         }

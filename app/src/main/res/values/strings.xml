@@ -128,6 +128,7 @@
     <string name="queue_edit">编辑排队消息</string>
     <string name="queue_delete">删除排队消息</string>
     <string name="queue_steer">插话发送</string>
+    <string name="queue_to_front">移到最前</string>
     <string name="steer_pending">等待插入当前任务</string>
     <string name="todos">任务</string>
     <string name="todos_all_done">全部完成</string>
@@ -149,11 +150,17 @@
     <string name="translation_err_other">翻译失败：%1$s</string>
     <string name="inspect">查看</string>
     <string name="copied">已复制</string>
+    <string name="math_copy">复制公式</string>
     <string name="screenshot">截图</string>
     <string name="images_n">图片 ×%1$d</string>
     <string name="files_n">文件 ×%1$d</string>
     <string name="turn_done_in">已完成，用时 %1$s</string>
     <string name="turn_done">已完成</string>
+    <!-- A plugin's "/" command in the conversation (#100) -->
+    <string name="command_running">正在执行</string>
+    <string name="command_done">已执行</string>
+    <string name="command_failed">执行失败</string>
+    <string name="slash_plugin_command">插件 %1$s</string>
     <string name="turn_failed">本轮运行失败</string>
     <string name="turn_stopped">已停止</string>
     <string name="turn_steered">插话前的处理</string>
@@ -509,6 +516,11 @@
     <string name="floating_ball_desc">在任何 App 上方点一下即可唤起，长按语音发起任务，双击把当前屏幕发给 DSH</string>
     <string name="ball_status_setting">操作时显示状态</string>
     <string name="ball_status_setting_desc">悬浮球旁显示智能体正在做什么；它操作你的屏幕时，屏幕边缘会亮起</string>
+    <string name="ball_size_setting">悬浮球大小</string>
+    <string name="ball_size_setting_desc">悬浮球和旁边的状态文字一起缩放</string>
+    <string name="ball_size_small">小</string>
+    <string name="ball_size_medium">中</string>
+    <string name="ball_size_large">大</string>
     <string name="default_assistant">设为默认数字助手</string>
     <string name="default_assistant_desc">长按电源键或手势唤起，并可读取当前页面</string>
     <string name="key_connected">已连接</string>
@@ -743,6 +755,10 @@
     <string name="web_blocked_title">无法在应用内用 Google 登录</string>
     <string name="web_blocked_desc">Google 不允许在应用内的网页中登录。改用浏览器登录，完成后会自动回到 DSH。</string>
     <string name="web_no_browser">没有可用的浏览器，已改回在应用内登录。</string>
+    <string name="web_open_in_browser">在浏览器中打开</string>
+    <string name="web_app_unavailable">无法打开对应的应用，可能未安装。也可以点右上角的地球图标，在浏览器中打开本页。</string>
+    <string name="web_app_unavailable_short">无法打开对应的应用，可能未安装。</string>
+    <string name="web_browser_unavailable">没有可用的浏览器。</string>
     <string name="prov_group">第三方服务商</string>
     <string name="prov_group_desc">OpenAI 兼容接口。API Key 加密保存在本机，只在调用模型时交给引擎。</string>
     <string name="prov_add">添加服务商</string>
@@ -992,10 +1008,10 @@
     <string name="set_engine_options">引擎启动参数（高级）</string>
     <string name="set_engine_options_desc">额外的 Node 启动参数，空格分隔，例如 --max-old-space-size=1024。参数无效时引擎可能无法启动；保存后引擎空闲时重启生效。</string>
     <string name="set_engine_options_none">未设置</string>
-    <string name="set_engine_options_refused">不接受：%1$s（加载代码、调试端口或让 Node 不运行引擎的参数不能使用）</string>
-    <string name="engine_jitless">兼容模式（关闭 JIT）</string>
-    <string name="engine_jitless_desc">引擎在本机反复闪退（SIGSEGV，常见于 Android 16）时打开：V8 不再即时编译，更稳定但更慢，依赖 WebAssembly 的功能（如图片附件处理）不可用。引擎空闲时重启生效。</string>
-    <string name="engine_jitless_auto">%1$s 检测到引擎连续崩溃，已自动开启；关闭后不再自动开启。</string>
+    <string name="set_engine_options_refused">不接受：%1$s（加载代码、调试端口、让 Node 不运行引擎或关闭 WebAssembly 的参数不能使用）</string>
+    <string name="engine_compat">兼容模式（关闭 JS 即时编译）</string>
+    <string name="engine_compat_desc">引擎在本机反复闪退（SIGSEGV）时打开：JavaScript 只解释执行，不再即时编译成机器码，更稳定但更慢；网络请求和图片附件照常可用。引擎空闲时重启生效。</string>
+    <string name="engine_compat_auto">%1$s 检测到引擎连续崩溃，已自动开启；关闭后不再自动开启。</string>
     <string name="engine_version">引擎版本</string>
     <string name="title_group">对话标题</string>
     <string name="title_auto">自动生成对话标题</string>
@@ -1104,4 +1120,11 @@
     <string name="ds_prices">模型价格</string>
     <string name="ds_prices_unset">未设置</string>
     <string name="ds_prices_desc">用于估算对话花费（对话里的“用量”），按官方价格页填写即可；不影响请求，也不会按余额扣费核对。</string>
+    <!-- Chat images (#102) -->
+    <string name="image">图片</string>
+    <string name="image_failed">%1$s 加载失败，点按重试</string>
+    <string name="image_unavailable">无法显示的图片 %1$s</string>
+    <string name="image_remote">图片在远程电脑上（%1$s），手机无法显示</string>
+    <string name="image_saved">已保存到 %1$s</string>
+    <string name="image_save_failed">图片保存失败</string>
 </resources>

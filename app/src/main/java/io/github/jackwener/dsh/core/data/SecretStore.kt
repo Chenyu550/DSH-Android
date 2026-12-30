@@ -29,6 +29,7 @@ class SecretStore @Inject constructor(@ApplicationContext context: Context) {
     fun write(value: String) = write(file, value)
     fun clear() { file.delete() }
 
+    fun exists(name: String): Boolean = named(name).exists()
     fun read(name: String): String? = read(named(name))
     fun write(name: String, value: String) = write(named(name), value)
     fun clear(name: String) { named(name).delete() }

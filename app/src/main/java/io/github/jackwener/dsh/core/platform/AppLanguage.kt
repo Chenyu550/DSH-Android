@@ -76,6 +76,9 @@ object AppLanguage {
     /** Activities' attachBaseContext (Android 10–12): [base] with the chosen language; unchanged when following the system. */
     fun wrap(base: Context): Context = if (Build.VERSION.SDK_INT >= 33) base else legacyWrap(base)
 
+    /** [wrap] gave this activity a context of its own, which does not follow later configuration changes. */
+    fun wraps(context: Context): Boolean = Build.VERSION.SDK_INT < 33 && stored(context) != null
+
     /** [wrap] before Android 13 (any API level, for tests). Shipped as APKs, so every language's resources are present (no bundle splits). */
     @SuppressLint("AppBundleLocaleChanges")
     internal fun legacyWrap(base: Context): Context {

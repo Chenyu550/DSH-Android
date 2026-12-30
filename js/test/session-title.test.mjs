@@ -91,6 +91,10 @@ test('config, levels and output cleanup', () => {
   assert.equal(chooseEffort(m, 'lowest'), 'low')
   assert.equal(chooseEffort(m, 'high'), 'high')
   assert.equal(chooseEffort(m, 'max'), 'low', 'a level the model lacks falls back to the lowest')
+  // Thinking-toggle models list enabled/adaptive before disabled/off: 'lowest' must still disable thinking.
+  assert.equal(chooseEffort({ reasoning: { efforts: [{ id: 'enabled' }, { id: 'disabled' }] } }, 'lowest'), 'disabled')
+  assert.equal(chooseEffort({ reasoning: { efforts: [{ id: 'adaptive' }, { id: 'disabled' }] } }, 'lowest'), 'disabled')
+  assert.equal(chooseEffort({ reasoning: { efforts: [{ id: 'low' }, { id: 'off' }] } }, 'lowest'), 'off')
   assert.equal(chooseEffort(m, 'conversation', 'high'), 'high')
   assert.equal(chooseEffort(m, 'conversation', undefined), undefined)
   assert.equal(chooseEffort({}, 'lowest'), undefined)

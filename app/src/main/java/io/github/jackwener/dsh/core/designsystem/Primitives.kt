@@ -413,7 +413,7 @@ fun DDialog(
     val c = Dsh.colors
     Dialog(onDismiss, DialogProperties(usePlatformDefaultWidth = false)) {
         Column(
-            Modifier.padding(24.dp).widthIn(max = 420.dp).fillMaxWidth().elevated(Radius.panel, c.borderL4, 12.dp)
+            Modifier.besideFold().padding(24.dp).widthIn(max = 420.dp).fillMaxWidth().elevated(Radius.panel, c.borderL4, 12.dp)
                 .clip(Radius.panel).background(c.bgLayer2).padding(24.dp),
             verticalArrangement = Arrangement.spacedBy(16.dp),
         ) {

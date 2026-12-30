@@ -55,6 +55,8 @@ import io.github.jackwener.dsh.core.session.USER_CONTINUE
 import io.github.jackwener.dsh.core.session.MODEL_SWITCH
 import io.github.jackwener.dsh.core.session.WORKDIR_CHANGE
 import io.github.jackwener.dsh.core.session.ToolState
+import io.github.jackwener.dsh.core.capability.Card
+import io.github.jackwener.dsh.feature.conversation.cards.ResultCard
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonObject
@@ -85,10 +87,11 @@ fun ReasoningRow(b: Block.Reasoning, live: Boolean) {
 
 /**
  * One tool call (dsh ToolRow): 24 dp disclosure row. No status icons: live rows shimmer, errors
- * turn the summary red (first error line), stopped / rejected turn it amber.
+ * turn the summary red (first error line), stopped / rejected turn it amber. With [showCard] its result
+ * card (docs/RESULT-CARDS.md §4) shows under the row without expanding; [turnEnd]: for the card's undo window.
  */
 @Composable
-fun ToolRow(t: Block.Tool, sessionId: String, onInspect: (String) -> Unit) {
+fun ToolRow(t: Block.Tool, sessionId: String, onInspect: (String) -> Unit, showCard: Boolean = false, turnEnd: Long? = null) {
     val context = LocalContext.current
     val c = Dsh.colors
     val info = remember(t.name) { ToolPresentation.info(t.name) }
@@ -106,7 +109,7 @@ fun ToolRow(t: Block.Tool, sessionId: String, onInspect: (String) -> Unit) {
         else -> c.labelTertiary
     }
     // Directory listing off the main thread (one per tool row).
-    val shots by androidx.compose.runtime.produceState(emptyList<java.io.File>(), t.callId, t.state) {
+    val shots by androidx.compose.runtime.produceState(emptyList<java.io.File>(), sessionId, t.callId, t.state) {
         value = if (t.state == ToolState.Done) kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) { ShotStore.files(context, sessionId, t.callId) } else emptyList()
     }
     Column {
@@ -119,8 +122,11 @@ fun ToolRow(t: Block.Tool, sessionId: String, onInspect: (String) -> Unit) {
                 InspectPill { onInspect(t.callId) }
             }
         }
-        // Screenshots are the point of capture tools: keep them visible without expanding.
-        if (!open && shots.isNotEmpty() && info.body == BodyKind.Screen) Box(Modifier.padding(start = 22.dp, top = 4.dp, bottom = 4.dp)) { Screenshot(shots.first(), maxHeight = 200.dp) }
+        if (showCard && t.card != null) Box(Modifier.padding(start = 22.dp, top = 4.dp, bottom = 4.dp)) { ResultCard(t, turnEnd) }
+        // Screenshots are the point of capture tools: keep them visible without expanding (a Media card shows them now).
+        else if (!open && shots.isNotEmpty() && info.body == BodyKind.Screen && t.card !is Card.Media) Box(Modifier.padding(start = 22.dp, top = 4.dp, bottom = 4.dp)) { Screenshot(shots.first(), maxHeight = 200.dp) }
+        // Images the result carries (#102: read_image, a plugin's sticker): shown without expanding.
+        if (t.images.isNotEmpty()) AttachmentImages(t.images, Modifier.padding(start = 22.dp, top = 4.dp, bottom = 4.dp), maxHeight = 200.dp)
     }
 }
 
@@ -195,11 +201,12 @@ fun TodoList(items: List<Pair<String, String>>) {
  * title ("已读取屏幕并已点击 3 次"); the group stays open while live.
  */
 @Composable
-fun StepGroup(key: String, blocks: List<Block>, live: Boolean, sessionId: String, onInspect: (String) -> Unit) {
+fun StepGroup(key: String, blocks: List<Block>, live: Boolean, sessionId: String, onInspect: (String) -> Unit,
+              cards: Set<String> = emptySet(), turnEnd: Long? = null) {
     val tools = blocks.filterIsInstance<Block.Tool>()
     val context = LocalContext.current
     if (tools.size < 2) {
-        Column(verticalArrangement = Arrangement.spacedBy(4.dp)) { blocks.forEach { StepBlock(it, live, sessionId, onInspect) } }
+        Column(verticalArrangement = Arrangement.spacedBy(4.dp)) { blocks.forEach { StepBlock(it, live, sessionId, onInspect, cards, turnEnd) } }
         return
     }
     val c = Dsh.colors
@@ -221,17 +228,21 @@ fun StepGroup(key: String, blocks: List<Block>, live: Boolean, sessionId: String
         ExpandBody(expanded) {
             // No inner scroller: the chat list scrolls, so the newest (live) step stays in view while following.
             Column(Modifier.padding(start = 8.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                blocks.forEach { StepBlock(it, live, sessionId, onInspect) }
+                blocks.forEach { StepBlock(it, live, sessionId, onInspect, cards, turnEnd) }
             }
+        }
+        // Folded, the group still shows its calls' cards: they are what the steps produced.
+        if (!expanded) tools.filter { it.callId in cards && it.card != null }.forEach { t ->
+            Box(Modifier.padding(start = 22.dp, top = 4.dp, bottom = 4.dp)) { ResultCard(t, turnEnd) }
         }
     }
 }
 
 @Composable
-private fun StepBlock(b: Block, live: Boolean, sessionId: String, onInspect: (String) -> Unit) {
+private fun StepBlock(b: Block, live: Boolean, sessionId: String, onInspect: (String) -> Unit, cards: Set<String>, turnEnd: Long?) {
     when (b) {
         is Block.Reasoning -> ReasoningRow(b, live)
-        is Block.Tool -> ToolRow(b, sessionId, onInspect)
+        is Block.Tool -> ToolRow(b, sessionId, onInspect, showCard = b.callId in cards, turnEnd = turnEnd)
         else -> {}
     }
 }

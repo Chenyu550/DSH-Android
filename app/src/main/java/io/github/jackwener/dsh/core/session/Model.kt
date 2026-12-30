@@ -80,6 +80,8 @@ data class SessionLive(
     val title: String = "",
     val events: List<LoggedEvent> = emptyList(),
     val running: Boolean = false,
+    /** Set while a plugin "/" command (`session/query`, #100) is executing in the engine. */
+    val runningCommand: Boolean = false,
     /** Set when this session's run is waiting for the engine process to come up. */
     val startingEngine: Boolean = false,
     val runStartedAt: Long? = null,
@@ -147,7 +149,7 @@ data class SessionLive(
      * drops them, ENGINE-CONTRACT §2).
      */
     fun idle(): SessionLive = copy(
-        running = false, startingEngine = false, runStartedAt = null, waitingForUnlock = false, waitingForNetwork = false, queue = emptyList(), steers = emptyList(),
+        running = false, runningCommand = false, startingEngine = false, runStartedAt = null, waitingForUnlock = false, waitingForNetwork = false, queue = emptyList(), steers = emptyList(),
         restoredDraft = (listOfNotNull(restoredDraft) + steers.map { it.text } + queue.map { it.text }).joinToString("\n\n").ifEmpty { null },
     )
 

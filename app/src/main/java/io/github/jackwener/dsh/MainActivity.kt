@@ -6,6 +6,8 @@ import android.widget.Toast
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
+import androidx.compose.animation.EnterTransition
+import androidx.compose.animation.ExitTransition
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.foundation.background
@@ -43,6 +45,7 @@ import io.github.jackwener.dsh.core.data.SettingsRepository
 import io.github.jackwener.dsh.core.data.ThemeMode
 import io.github.jackwener.dsh.core.designsystem.Dsh
 import io.github.jackwener.dsh.core.designsystem.DshTheme
+import io.github.jackwener.dsh.core.designsystem.ProvideFold
 import io.github.jackwener.dsh.feature.conversation.HomeViewModel
 import io.github.jackwener.dsh.feature.settings.SettingsSection
 import io.github.jackwener.dsh.core.account.PlatformPage
@@ -52,7 +55,9 @@ import io.github.jackwener.dsh.nav.PlatformWebRoute
 import io.github.jackwener.dsh.nav.dshGraph
 import io.github.jackwener.dsh.nav.onboardingOnStack
 import io.github.jackwener.dsh.nav.startOnboarding
+import io.github.jackwener.dsh.nav.settingsPanes
 import io.github.jackwener.dsh.nav.toHome
+import io.github.jackwener.dsh.nav.withinSettings
 import io.github.jackwener.dsh.service.TapTargets
 import io.github.jackwener.dsh.nav.openSettings
 import androidx.navigation.NavHostController
@@ -93,6 +98,12 @@ class MainActivity : ComponentActivity() {
     /** Android 10–12: the in-app language (AppLanguage); 13+ does it itself. */
     override fun attachBaseContext(newBase: android.content.Context) = super.attachBaseContext(io.github.jackwener.dsh.core.platform.AppLanguage.wrap(newBase))
 
+    /** Folding, resizing and rotating keep this activity (manifest configChanges, #122). Android 10–12 with a language chosen in the app: its wrapped context has a fixed screen size, so it is recreated as before. */
+    override fun onConfigurationChanged(newConfig: android.content.res.Configuration) {
+        super.onConfigurationChanged(newConfig)
+        if (io.github.jackwener.dsh.core.platform.AppLanguage.wraps(this)) recreate()
+    }
+
     override fun onCreate(savedInstanceState: Bundle?) {
         val splash = installSplashScreen()
         super.onCreate(savedInstanceState)
@@ -127,14 +138,14 @@ class MainActivity : ComponentActivity() {
                 }
                 // Platform pages (sign-in, 充值, 用量): a destination of their own (PlatformPageSync).
                 val platformPage by account.page.collectAsStateWithLifecycle()
-                CompositionLocalProvider(LocalAccount provides account) {
+                ProvideFold(this@MainActivity) { CompositionLocalProvider(LocalAccount provides account) {
                     Box(Modifier.fillMaxSize().background(c.bgBase)) {
                         boot?.let { AppNav(it.second, platformPage) }
                         AccountToastHost(account)
                         // The update prompt (AppUpdater), over whatever page is showing.
                         io.github.jackwener.dsh.feature.update.UpdateHost(updater)
                     }
-                }
+                } }
             }
         }
     }
@@ -210,7 +221,10 @@ class MainActivity : ComponentActivity() {
         if (accountState.loginVisible && platformPage == null) SignInDialog(account, onUseApiKey = {
             if (nav.onboardingOnStack()) nav.navigate(OnboardingKeyRoute) { launchSingleTop = true } else nav.openSettings(SettingsSection.Model.name)
         })
-        NavHost(nav, startDestination = HomeRoute, enterTransition = { fadeIn() }, exitTransition = { fadeOut() }) {
+        val panes = settingsPanes() != null
+        NavHost(nav, startDestination = HomeRoute,
+            enterTransition = { if (panes && withinSettings(initialState, targetState)) EnterTransition.None else fadeIn() },
+            exitTransition = { if (panes && withinSettings(initialState, targetState)) ExitTransition.None else fadeOut() }) {
             dshGraph(nav) { home }
         }
     }

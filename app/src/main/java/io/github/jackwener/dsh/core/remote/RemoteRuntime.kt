@@ -4,6 +4,9 @@ import io.github.jackwener.dsh.core.engine.JsonRpcException
 import io.github.jackwener.dsh.core.engine.JsonRpcPeer
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.TimeoutCancellationException
+import kotlinx.coroutines.isActive
+import kotlinx.coroutines.job
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeout
 import kotlinx.serialization.json.JsonElement
@@ -64,7 +67,14 @@ class RemoteRuntime private constructor(
             onNotification: suspend (String, JsonObject) -> Unit,
             onClosed: () -> Unit,
         ): RemoteRuntime {
-            val connection = withContext(Dispatchers.IO) { SshConnection.open(target, RemoteLaunch.command) }
+            val connection = withContext(Dispatchers.IO) {
+                val conn = SshConnection.open(target, RemoteLaunch.command)
+                if (!isActive) { conn.close(); throw kotlinx.coroutines.CancellationException("cancelled during SSH connect") }
+                conn
+            }
+            val cancelHook = kotlin.coroutines.coroutineContext.job.invokeOnCompletion { cause ->
+                if (cause != null) connection.close()
+            }
             try {
                 val handshake = withContext(Dispatchers.IO) {
                     connection.stdin.write(RemoteLaunch.preamble(launch.instance, launch.workdir, launch.command, launch.env).toByteArray())
@@ -93,13 +103,18 @@ class RemoteRuntime private constructor(
                             putJsonObject("capabilities") { put("userQuestions", true) }
                         })
                     }
+                } catch (e: TimeoutCancellationException) {
+                    if (!connection.isOpen) throw exited(connection, "dsh exited during initialize")
+                    throw RemoteException(RemoteException.Kind.Timeout, "initialize timed out", cause = e)
                 } catch (e: JsonRpcException) {
                     // A closed channel means dsh died while booting (old Node, broken install): its stderr says why.
                     if (!connection.isOpen || e.code == -32000) throw exited(connection, e.message ?: "dsh exited")
                     throw RemoteException(RemoteException.Kind.Initialize, e.message ?: "initialize failed", cause = e)
                 }
+                cancelHook.dispose()
                 return RemoteRuntime(connection, peer, cwd)
             } catch (e: Throwable) {
+                cancelHook.dispose()
                 connection.close()
                 if (e is RemoteException || e is kotlinx.coroutines.CancellationException) throw e
                 throw RemoteException(RemoteException.Kind.Other, e.message ?: e.javaClass.simpleName, cause = e)

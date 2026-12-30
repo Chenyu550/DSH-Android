@@ -17,6 +17,7 @@ import io.github.jackwener.dsh.core.model.PermissionPreset
 import io.github.jackwener.dsh.core.model.SessionMode
 import io.github.jackwener.dsh.core.model.SessionModes
 import io.github.jackwener.dsh.core.model.ToolGroup
+import io.github.jackwener.dsh.core.provider.EngineCatalog
 import io.github.jackwener.dsh.core.provider.ModelChoice
 import io.github.jackwener.dsh.core.provider.ModelPrice
 import io.github.jackwener.dsh.core.provider.ModelReasoning
@@ -39,6 +40,12 @@ enum class ThemeMode { System, Light, Dark }
 
 /** dsh "工作步骤展示": how much process detail completed turns keep open. */
 enum class WorkDetails { Compact, Standard, Detailed }
+
+/**
+ * 悬浮球大小 (#117): the ball's diameter and its status capsule's text grow together; Medium is the original
+ * ball. The text stays in sp (it follows the system font size) and never drops below a readable 12sp.
+ */
+enum class BallSize(val ballDp: Int, val textSp: Float) { Small(40, 12f), Medium(48, 13f), Large(60, 16f) }
 
 /** dsh "繁忙时的发送行为". */
 enum class BusySend { Queue, Steer }
@@ -64,11 +71,14 @@ data class Settings(
     val floatingBall: Boolean = false,
     /** 操作时显示状态: the ball's status capsule, and the border while the agent operates the user's screen. */
     val ballStatus: Boolean = true,
+    val ballSize: BallSize = BallSize.Medium,
     val dailyTokenLimit: Long = 0,
     val sessionTokenLimit: Long = 0,
     val theme: ThemeMode = ThemeMode.System,
     val workDetails: WorkDetails = WorkDetails.Standard,
     val busySend: BusySend = BusySend.Queue,
+    /** On a wide window (#122): the session list stands beside the conversation, or is folded away. */
+    val sidebarOpen: Boolean = true,
     val defaultPreset: PermissionPreset = PermissionPreset.Full,
     /** 允许其他 App 调用: whether the exported RUN_TASK entry accepts tasks from other apps. Off by default. */
     val allowExternalApps: Boolean = false,
@@ -84,6 +94,12 @@ data class Settings(
     val reasoningChoices: Map<String, String> = emptyMap(),
     /** Each third-party model's levels as the engine last reported them (refreshed at every engine start). */
     val reasoningCatalog: Map<String, ModelReasoning> = emptyMap(),
+    /**
+     * The engine's model directory as it last answered (`android/models/list`): the routes plugins registered
+     * in the engine and the models they list, which the app shows without a provider entry of its own. Kept so
+     * a conversation saved on such a model survives a restart, before the new process has asked again.
+     */
+    val engineCatalog: EngineCatalog = EngineCatalog.Empty,
     /** The user's prices of the DeepSeek models (#91, by model id); third-party ones live in [ProviderConfig.limits]. */
     val deepseekPrices: Map<String, ModelPrice> = emptyMap(),
     /** The user's own session modes (设置 → 会话模式); the built-ins live in [SessionModes]. */
@@ -106,10 +122,10 @@ data class Settings(
     val titleEffort: String? = null,
     /** 引擎启动参数 (#66): extra Node options merged into NODE_OPTIONS at every engine start (EngineRuntimeEnv). */
     val engineNodeOptions: String = "",
-    /** 兼容模式 (#66): the engine runs with `--jitless`. null = automatic (on after repeated native crashes, [engineJitlessAutoAt]). */
-    val engineJitless: Boolean? = null,
+    /** 兼容模式 (#66): the engine runs with [EngineRuntimeEnv.COMPAT_OPTIONS]. null = automatic (on after repeated native crashes, [engineCompatAutoAt]). */
+    val engineCompat: Boolean? = null,
     /** When the app turned 兼容模式 on by itself (epoch ms; 0 = it has not). */
-    val engineJitlessAutoAt: Long = 0,
+    val engineCompatAutoAt: Long = 0,
     /** 引擎常驻 (#52): the engine stays up (foreground service) instead of stopping when idle. Off by default. */
     val engineKeepAlive: Boolean = false,
     /** A plugin ran a background session (heartbeat, bot) at some point: 设置 → 扩展 may suggest [engineKeepAlive]. */
@@ -121,7 +137,7 @@ data class Settings(
 
     val enabledGroups: Set<ToolGroup> get() = ToolGroup.entries.toSet() - disabledGroups
     /** The effective selection (falls back to DeepSeek when the provider/model is gone or disabled). */
-    val choice: ModelChoice get() = resolveChoice(provider, model, providers)
+    val choice: ModelChoice get() = resolveChoice(provider, model, providers, engineCatalog)
 
     /** The selected third-party model's reasoning selector (null for DeepSeek, or while unknown). */
     val reasoning: ModelReasoning? get() = choice.provider?.let { ReasoningLevels.of(it, choice.model, reasoningCatalog) }
@@ -130,9 +146,9 @@ data class Settings(
     /** The level the selected third-party route sends: the saved one while the model offers it, else none. */
     val reasoningEffort: String? get() = ReasoningLevels.effective(reasoning, reasoningChoice)
     /** 兼容模式 in effect: the user's choice, else whether repeated native crashes turned it on (#66). */
-    val engineJitlessOn: Boolean get() = engineJitless ?: (engineJitlessAutoAt > 0)
-    /** The extra Node options the engine starts with: `--jitless` for 兼容模式, then the user's own (EngineRuntimeEnv). */
-    val engineExtraNodeOptions: String get() = listOfNotNull(EngineRuntimeEnv.JITLESS.takeIf { engineJitlessOn }, engineNodeOptions.ifBlank { null }).joinToString(" ")
+    val engineCompatOn: Boolean get() = engineCompat ?: (engineCompatAutoAt > 0)
+    /** The extra Node options the engine starts with: 兼容模式's, then the user's own (EngineRuntimeEnv). */
+    val engineExtraNodeOptions: String get() = (EngineRuntimeEnv.COMPAT_OPTIONS.takeIf { engineCompatOn }.orEmpty() + listOfNotNull(engineNodeOptions.ifBlank { null })).joinToString(" ")
 
     companion object { const val DEFAULT_MODEL = "deepseek-flash" }
 }
@@ -157,11 +173,13 @@ class SettingsRepository @Inject constructor(@ApplicationContext private val con
         val notifBlocked = stringSetPreferencesKey("notif_blocked")
         val ball = booleanPreferencesKey("floating_ball")
         val ballStatus = booleanPreferencesKey("ball_status")
+        val ballSize = stringPreferencesKey("ball_size")
         val dailyTokens = longPreferencesKey("daily_tokens")
         val sessionTokens = longPreferencesKey("session_tokens")
         val theme = stringPreferencesKey("theme")
         val workDetails = stringPreferencesKey("work_details")
         val busySend = stringPreferencesKey("busy_send")
+        val sidebarOpen = booleanPreferencesKey("sidebar_open")
         val preset = stringPreferencesKey("default_preset")
         val externalApps = booleanPreferencesKey("allow_external_apps")
         val agentScreen = booleanPreferencesKey("agent_screen")
@@ -178,11 +196,13 @@ class SettingsRepository @Inject constructor(@ApplicationContext private val con
         val titleEffort = stringPreferencesKey("title_effort")
         val engineKeepAlive = booleanPreferencesKey("engine_keep_alive")
         val engineNodeOptions = stringPreferencesKey("engine_node_options")
-        val engineJitless = booleanPreferencesKey("engine_jitless")
-        val engineJitlessAutoAt = longPreferencesKey("engine_jitless_auto_at")
+        // Key names from when 兼容模式 was `--jitless`.
+        val engineCompat = booleanPreferencesKey("engine_jitless")
+        val engineCompatAutoAt = longPreferencesKey("engine_jitless_auto_at")
         val pluginBackgroundSeen = booleanPreferencesKey("plugin_background_seen")
         val reasoningChoices = stringPreferencesKey("reasoning_choices_json")
         val reasoningCatalog = stringPreferencesKey("reasoning_catalog_json")
+        val engineCatalog = stringPreferencesKey("engine_catalog_json")
         val deepseekPrices = stringPreferencesKey("deepseek_prices_json")
     }
 
@@ -198,16 +218,19 @@ class SettingsRepository @Inject constructor(@ApplicationContext private val con
         effort = Effort.of(this[K.effort]),
         reasoningChoices = decodeChoices(this[K.reasoningChoices]),
         reasoningCatalog = this[K.reasoningCatalog]?.let { runCatching { json.decodeFromString(catalogMap, it) }.getOrNull() } ?: emptyMap(),
+        engineCatalog = this[K.engineCatalog]?.let { runCatching { json.decodeFromString(EngineCatalog.serializer(), it) }.getOrNull() } ?: EngineCatalog.Empty,
         deepseekPrices = this[K.deepseekPrices]?.let { runCatching { json.decodeFromString(priceMap, it) }.getOrNull() } ?: emptyMap(),
         disabledGroups = this[K.disabledGroups]?.mapNotNull(ToolGroup::of)?.toSet() ?: emptySet(),
         notificationBlocked = this[K.notifBlocked] ?: emptySet(),
         floatingBall = this[K.ball] ?: false,
         ballStatus = this[K.ballStatus] ?: true,
+        ballSize = this[K.ballSize]?.let { v -> BallSize.entries.firstOrNull { it.name == v } } ?: BallSize.Medium,
         dailyTokenLimit = this[K.dailyTokens] ?: 0,
         sessionTokenLimit = this[K.sessionTokens] ?: 0,
         theme = this[K.theme]?.let { v -> ThemeMode.entries.firstOrNull { it.name == v } } ?: ThemeMode.System,
         workDetails = this[K.workDetails]?.let { v -> WorkDetails.entries.firstOrNull { it.name == v } } ?: WorkDetails.Standard,
         busySend = this[K.busySend]?.let { v -> BusySend.entries.firstOrNull { it.name == v } } ?: BusySend.Queue,
+        sidebarOpen = this[K.sidebarOpen] ?: true,
         defaultPreset = PermissionPreset.of(this[K.preset]),
         allowExternalApps = this[K.externalApps] ?: false,
         agentScreen = this[K.agentScreen] ?: true,
@@ -224,8 +247,8 @@ class SettingsRepository @Inject constructor(@ApplicationContext private val con
         titleEffort = this[K.titleEffort],
         engineKeepAlive = this[K.engineKeepAlive] ?: false,
         engineNodeOptions = this[K.engineNodeOptions] ?: "",
-        engineJitless = this[K.engineJitless],
-        engineJitlessAutoAt = this[K.engineJitlessAutoAt] ?: 0,
+        engineCompat = this[K.engineCompat],
+        engineCompatAutoAt = this[K.engineCompatAutoAt] ?: 0,
         pluginBackgroundSeen = this[K.pluginBackgroundSeen] ?: false,
     )
 
@@ -247,6 +270,10 @@ class SettingsRepository @Inject constructor(@ApplicationContext private val con
         if (it[K.provider] == id) { it[K.provider] = ""; it[K.model] = Settings.DEFAULT_MODEL }
         // A later provider may get the same route id: it starts from its models' defaults.
         it[K.reasoningChoices] = json.encodeToString(choiceMap, decodeChoices(it[K.reasoningChoices]).filterKeys { k -> !k.startsWith("$id/") })
+        // Strip the deleted app provider from the cached engine catalog so it never reappears as a plugin route (#97).
+        it[K.engineCatalog]?.let { raw -> runCatching { json.decodeFromString(EngineCatalog.serializer(), raw) }.getOrNull() }?.let { cat ->
+            it[K.engineCatalog] = json.encodeToString(EngineCatalog.serializer(), EngineCatalog(cat.providers.filterNot { p -> p.id == id }))
+        }
     }
     /** Adds or replaces a user mode (built-in ids are refused: built-ins are duplicated, not edited). */
     suspend fun saveMode(m: SessionMode) {
@@ -269,6 +296,8 @@ class SettingsRepository @Inject constructor(@ApplicationContext private val con
     /** The DeepSeek models' prices (#91); an absent model has none. */
     suspend fun setDeepSeekPrices(prices: Map<String, ModelPrice>) = context.store.edit { it[K.deepseekPrices] = json.encodeToString(priceMap, prices) }
     suspend fun setReasoningCatalog(catalog: Map<String, ModelReasoning>) = context.store.edit { it[K.reasoningCatalog] = json.encodeToString(catalogMap, catalog) }
+    /** The engine's model directory (`android/models/list`), as it last answered. */
+    suspend fun setEngineCatalog(catalog: EngineCatalog) = context.store.edit { it[K.engineCatalog] = json.encodeToString(EngineCatalog.serializer(), catalog) }
     suspend fun setGroupEnabled(group: ToolGroup, enabled: Boolean) = context.store.edit {
         val cur = it[K.disabledGroups] ?: emptySet()
         it[K.disabledGroups] = if (enabled) cur - group.id else cur + group.id
@@ -276,12 +305,14 @@ class SettingsRepository @Inject constructor(@ApplicationContext private val con
     suspend fun setNotificationBlocked(apps: Set<String>) = context.store.edit { it[K.notifBlocked] = apps }
     suspend fun setFloatingBall(on: Boolean) = context.store.edit { it[K.ball] = on }
     suspend fun setBallStatus(on: Boolean) = context.store.edit { it[K.ballStatus] = on }
+    suspend fun setBallSize(v: BallSize) = context.store.edit { it[K.ballSize] = v.name }
     suspend fun setLimits(daily: Long, session: Long) = context.store.edit {
         it[K.dailyTokens] = daily; it[K.sessionTokens] = session
     }
     suspend fun setTheme(mode: ThemeMode) = context.store.edit { it[K.theme] = mode.name }
     suspend fun setWorkDetails(v: WorkDetails) = context.store.edit { it[K.workDetails] = v.name }
     suspend fun setBusySend(v: BusySend) = context.store.edit { it[K.busySend] = v.name }
+    suspend fun setSidebarOpen(on: Boolean) = context.store.edit { it[K.sidebarOpen] = on }
     suspend fun setDefaultPreset(p: PermissionPreset) = context.store.edit { it[K.preset] = p.id }
     suspend fun setAllowExternalApps(on: Boolean) = context.store.edit { it[K.externalApps] = on }
     suspend fun setAgentScreen(on: Boolean) = context.store.edit { it[K.agentScreen] = on }
@@ -299,9 +330,9 @@ class SettingsRepository @Inject constructor(@ApplicationContext private val con
     suspend fun setEngineKeepAlive(on: Boolean) = context.store.edit { it[K.engineKeepAlive] = on }
     suspend fun setEngineNodeOptions(raw: String) = context.store.edit { it[K.engineNodeOptions] = raw.trim() }
     /** The user's 兼容模式 choice; it also ends an automatic one. */
-    suspend fun setEngineJitless(on: Boolean) = context.store.edit { it[K.engineJitless] = on; it.remove(K.engineJitlessAutoAt) }
+    suspend fun setEngineCompat(on: Boolean) = context.store.edit { it[K.engineCompat] = on; it.remove(K.engineCompatAutoAt) }
     /** Repeated native crashes turned 兼容模式 on (only while the user has not chosen). */
-    suspend fun setEngineJitlessAuto(at: Long) = context.store.edit { if (it[K.engineJitless] == null) it[K.engineJitlessAutoAt] = at }
+    suspend fun setEngineCompatAuto(at: Long) = context.store.edit { if (it[K.engineCompat] == null) it[K.engineCompatAutoAt] = at }
     suspend fun setPluginBackgroundSeen() = context.store.edit { it[K.pluginBackgroundSeen] = true }
 
     // ── 扩展 ──

@@ -54,7 +54,9 @@ import io.github.jackwener.dsh.core.designsystem.Radius
 import io.github.jackwener.dsh.core.designsystem.Spinner
 import io.github.jackwener.dsh.core.designsystem.Wordmark
 import io.github.jackwener.dsh.core.designsystem.pressable
+import io.github.jackwener.dsh.core.extensions.PanelPage
 import io.github.jackwener.dsh.core.session.RowStatus
+import io.github.jackwener.dsh.feature.extensions.PanelIcons
 import kotlinx.coroutines.delay
 
 private enum class ArchiveFilter { Hide, All, Only }
@@ -68,9 +70,13 @@ fun SessionDrawer(
     onNew: () -> Unit,
     onOpen: (String) -> Unit,
     onAutomation: () -> Unit,
+    /** Plugin panels offered here (#103, entry `sidebar`), opened with [onPanel]. */
+    panels: List<PanelPage> = emptyList(),
+    onPanel: (String) -> Unit = {},
     /** Opens Settings, optionally at a section (SettingsSection name). */
     onSettings: (String?) -> Unit,
-    onClose: () -> Unit,
+    /** null: the list cannot be put away (half-folded, #122). */
+    onClose: (() -> Unit)?,
     onRename: (String, String) -> Unit,
     onPin: (String, Boolean) -> Unit,
     /** 免打扰 on / off (#43). */
@@ -94,7 +100,7 @@ fun SessionDrawer(
     Column(Modifier.fillMaxHeight().background(c.sidebar).statusBarsPadding().navigationBarsPadding().padding(horizontal = 12.dp, vertical = 6.dp)) {
         Row(Modifier.fillMaxWidth().height(56.dp).padding(start = 4.dp), verticalAlignment = Alignment.CenterVertically) {
             Wordmark(Modifier.weight(1f).pressable({ onNew() }, Radius.sm))
-            IconBtn(R.drawable.dsw_panel_left_outline, onClose, contentDescription = stringResource(R.string.collapse_sidebar))
+            if (onClose != null) IconBtn(R.drawable.dsw_panel_left_outline, onClose, contentDescription = stringResource(R.string.collapse_sidebar))
         }
         Row(Modifier.padding(horizontal = 2.dp).padding(bottom = 12.dp).fillMaxWidth().height(40.dp).clip(Radius.md).background(c.hoverSolid).pressable(onNew, Radius.md),
             verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.Center) {
@@ -105,6 +111,10 @@ fun SessionDrawer(
         workspace()
         PanelEntry(R.drawable.dsw_clock_outline, stringResource(R.string.automation), onAutomation)
         PanelEntry(R.drawable.dsw_shield_outline, stringResource(R.string.drawer_permissions)) { onSettings("Phone") }
+        if (panels.isNotEmpty()) {
+            Text(stringResource(R.string.drawer_panels), Modifier.padding(start = 8.dp, top = 10.dp, bottom = 2.dp), style = DshType.xs13m, color = c.labelTertiary)
+            panels.forEach { p -> PanelEntry(PanelIcons.of(p.icon), p.displayTitle) { onPanel(p.id) } }
+        }
         Row(Modifier.fillMaxWidth().heightIn(min = 40.dp).padding(start = 8.dp, top = 2.dp), verticalAlignment = Alignment.CenterVertically) {
             Text(stringResource(R.string.sessions), Modifier.weight(1f), style = DshType.xs13m, color = c.labelTertiary)
             IconBtn(R.drawable.dsw_search_outline, { searching = !searching; if (!searching) query = "" }, size = 40.dp, iconSize = 14.dp, tint = c.labelTertiary,

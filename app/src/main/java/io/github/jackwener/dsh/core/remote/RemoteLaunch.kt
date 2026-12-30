@@ -26,15 +26,15 @@ object RemoteLaunch {
         while IFS= read -r l && [ -n "${'$'}l" ]; do export "${'$'}l"; done
         w=${'$'}DSH_REMOTE_WORKDIR
         case ${'$'}w in "~") w=${'$'}HOME;; "~/"*) w=${'$'}HOME/${'$'}{w#??};; esac
-        if [ -n "${'$'}w" ]; then cd "${'$'}w" 2>/dev/null || { echo "DSH-REMOTE-ERR workdir ${'$'}w"; exit 3; }; else cd "${'$'}HOME" 2>/dev/null; fi
+        if [ -n "${'$'}w" ]; then cd -- "${'$'}w" 2>/dev/null || { printf "%s\n" "DSH-REMOTE-ERR workdir ${'$'}w"; exit 3; }; else cd -- "${'$'}HOME" 2>/dev/null; fi
         c=${'$'}{DSH_REMOTE_CMD:-dsh}
         case ${'$'}c in "~/"*) c=${'$'}HOME/${'$'}{c#??};; esac
         if [ -f "${'$'}c" ]; then set -- "${'$'}c"; else set -f; set -- ${'$'}c; set +f; fi
         case ${'$'}1 in */*) PATH=${'$'}{1%/*}:${'$'}PATH;; esac
-        if ! command -v "${'$'}1" >/dev/null 2>&1; then
+        if ! command -v -- "${'$'}1" >/dev/null 2>&1; then
           p=${'$'}("${'$'}{SHELL:-/bin/sh}" -lc "echo; echo \"DSHPATH=\${'$'}PATH\"" </dev/null 2>/dev/null | sed -n "s/^DSHPATH=//p" | tail -n 1)
           [ -n "${'$'}p" ] && PATH=${'$'}p:${'$'}PATH
-          command -v "${'$'}1" >/dev/null 2>&1 || { echo "DSH-REMOTE-ERR nodsh ${'$'}1"; exit 127; }
+          command -v -- "${'$'}1" >/dev/null 2>&1 || { printf "%s\n" "DSH-REMOTE-ERR nodsh ${'$'}1"; exit 127; }
         fi
         export PATH
         pf=${'$'}HOME/.cache/dsh-android/${'$'}DSH_REMOTE_ID.pid
@@ -45,9 +45,9 @@ object RemoteLaunch {
           while kill -0 "${'$'}o" 2>/dev/null && [ ${'$'}i -lt 50 ]; do sleep 0.1 2>/dev/null || sleep 1; i=${'$'}((i+1)); done
           kill -9 "${'$'}o" 2>/dev/null
         fi
-        echo ${'$'}${'$'} > "${'$'}pf" 2>/dev/null
+        printf "%s\n" "${'$'}${'$'}" > "${'$'}pf" 2>/dev/null
         unset DSH_REMOTE_WORKDIR DSH_REMOTE_CMD DSH_REMOTE_ID
-        echo "DSH-REMOTE-OK ${'$'}PWD"
+        printf "%s\n" "DSH-REMOTE-OK ${'$'}PWD"
         exec "${'$'}@" --profile sdk
     """.trimIndent()
 
@@ -60,8 +60,11 @@ object RemoteLaunch {
      * The stdin preamble: `NAME=value` lines and the terminating empty line. [instance] names the
      * takeover pid file (one per host entry of this install). Values cannot contain a line break.
      */
+    private val RESERVED_ENV = setOf("DSH_REMOTE_ID", "DSH_REMOTE_WORKDIR", "DSH_REMOTE_CMD", "IFS")
+
     fun preamble(instance: String, workdir: String, command: String, env: List<Pair<String, String>>): String {
-        val all = listOf("DSH_REMOTE_ID" to instance, "DSH_REMOTE_WORKDIR" to workdir.trim(), "DSH_REMOTE_CMD" to command.trim()) + env
+        val safeEnv = env.filterNot { (k, _) -> k in RESERVED_ENV }
+        val all = listOf("DSH_REMOTE_ID" to instance, "DSH_REMOTE_WORKDIR" to workdir.trim(), "DSH_REMOTE_CMD" to command.trim()) + safeEnv
         all.forEach { (k, v) -> require('\n' !in v && '\r' !in v) { "$k: line breaks are not supported" } }
         return all.joinToString("") { (k, v) -> "$k=$v\n" } + "\n"
     }
@@ -91,7 +94,7 @@ object RemoteLaunch {
             val b = try { input.read() } catch (e: IOException) { return null }
             if (b < 0) return null
             if (b == '\n'.code) {
-                parse(line.toString(Charsets.UTF_8).trimEnd('\r'))?.let { return it }
+                parse(line.toString(Charsets.UTF_8.name()).trimEnd('\r'))?.let { return it }
                 if (++lines > maxLines) return null
                 line.reset()
             } else if (line.size() < 8192) line.write(b)

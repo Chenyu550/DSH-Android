@@ -146,13 +146,13 @@ class SshConnection private constructor(
          * [RemoteException] carrying the presented key, nothing is sent), authenticates and starts [command].
          */
         fun open(target: SshTarget, command: String): SshConnection {
-            var presented: PublicKey? = null
+            val presented = java.util.concurrent.atomic.AtomicReference<PublicKey?>(null)
             val client = SshClient.setUpDefaultClient().apply {
                 keyExchangeFactories = NamedFactory.setUpTransformedFactories(false, SshAlgorithms.kex, ClientBuilder.DH2KEX)
                 hostConfigEntryResolver = HostConfigEntryResolver.EMPTY
                 keyIdentityProvider = KeyIdentityProvider.EMPTY_KEYS_PROVIDER
                 serverKeyVerifier = ServerKeyVerifier { _, _, key ->
-                    presented = key
+                    presented.set(key)
                     target.trustedHostKey != null && HostKeys.matches(target.trustedHostKey, key)
                 }
                 CoreModuleProperties.HEARTBEAT_INTERVAL.set(this, HEARTBEAT)
@@ -168,25 +168,31 @@ class SshConnection private constructor(
                 val identities = target.privateKey?.let { loadKey(it, target.passphrase) }
                 session = try {
                     client.connect(target.user, RemoteAddress.normalize(target.host), target.port).verify(CONNECT_TIMEOUT).session
-                } catch (e: Exception) { throw classifyConnect(e) }
+                } catch (e: Exception) {
+                    presented.get()?.let { key -> hostKeyProblem(target, key)?.let { throw it } }
+                    throw classifyConnect(e)
+                }
                 target.password?.let(session::addPasswordIdentity)
                 identities?.forEach(session::addPublicKeyIdentity)
                 try {
                     session.auth().verify(AUTH_TIMEOUT)
                 } catch (e: Exception) {
-                    presented?.let { key -> hostKeyProblem(target, key)?.let { throw it } }
+                    presented.get()?.let { key -> hostKeyProblem(target, key)?.let { throw it } }
+                    val c = classifyConnect(e)
+                    if (c.kind == RemoteException.Kind.Timeout) throw c
                     throw RemoteException(RemoteException.Kind.Auth, e.message ?: "authentication failed", cause = e)
                 }
                 val channel = session.createExecChannel(command)
                 channel.open().verify(CONNECT_TIMEOUT)
                 return SshConnection(client, session, channel, channel.invertedIn, channel.invertedOut, StderrTail(channel.invertedErr))
-            } catch (e: Exception) {
+            } catch (e: Throwable) {
                 runCatching { session?.close(true) }
                 runCatching { client.stop() }
                 // A refused host key surfaces as a key-exchange error from connect/auth: report the key instead.
-                val key = presented
+                val key = presented.get()
                 if (e !is RemoteException && key != null) hostKeyProblem(target, key)?.let { throw it }
                 if (e is RemoteException) throw e
+                if (e is Error) throw e
                 throw RemoteException(RemoteException.Kind.Other, e.message ?: e.javaClass.simpleName, cause = e)
             }
         }

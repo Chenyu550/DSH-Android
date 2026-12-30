@@ -168,11 +168,11 @@ fun McpEditorPage(vm: ExtensionsViewModel, serverId: String?, npmNew: Boolean, o
                 Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
                     headers.forEachIndexed { i, (h, v) ->
                         Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                            Box(Modifier.weight(0.4f)) { DInput(h, { headers[i] = it.trim() to v }, placeholder = "Authorization") }
+                            Box(Modifier.weight(0.4f)) { DInput(h, { if (i in headers.indices) headers[i] = it.trim() to headers[i].second }, placeholder = "Authorization") }
                             Box(Modifier.weight(0.6f)) {
-                                DInput(v, { headers[i] = h to it }, placeholder = if (existing?.headerNames?.contains(h) == true) stringResource(R.string.ext_mcp_header_keep) else "Bearer …", secret = true)
+                                DInput(v, { if (i in headers.indices) headers[i] = headers[i].first to it }, placeholder = if (existing?.headerNames?.contains(h) == true) stringResource(R.string.ext_mcp_header_keep) else "Bearer …", secret = true)
                             }
-                            IconBtn(R.drawable.dsw_close_outline, { headers.removeAt(i) }, size = 32.dp)
+                            IconBtn(R.drawable.dsw_close_outline, { if (i in headers.indices) headers.removeAt(i) }, size = 32.dp)
                         }
                     }
                     DButton(stringResource(R.string.ext_mcp_header_add), { headers.add("Authorization" to "") }, variant = BtnVariant.Ghost, size = BtnSize.Sm, icon = R.drawable.dsw_plus_outline)

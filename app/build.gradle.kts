@@ -110,6 +110,8 @@ dependencies {
     implementation(libs.androidx.core.splashscreen)
     // 用浏览器登录 (#49): the sign-in flow in a Custom Tab when Google refuses the in-app WebView.
     implementation(libs.androidx.browser)
+    // Hinge position and half-folded posture (#122).
+    implementation(libs.androidx.window)
     implementation(libs.androidx.activity.compose)
     implementation(libs.androidx.lifecycle.runtime.compose)
     implementation(libs.androidx.lifecycle.viewmodel.compose)
@@ -134,7 +136,14 @@ dependencies {
     implementation(libs.shizuku.api)
     implementation(libs.shizuku.provider)
     implementation(libs.coil.compose)
+    // Chat images (#102): Coil's network fetcher over the app's own HttpURLConnection client (ImageLoading.kt;
+    // no OkHttp), and animated GIF / WebP through ImageDecoder.
+    implementation(libs.coil.network.core)
+    implementation(libs.coil.gif)
     implementation(libs.markdown.m3)
+    // Math in the chat (#104): RaTeX, KaTeX-compatible LaTeX typesetting in Rust drawn on a Canvas (MIT; arm64
+    // libratex_ffi.so + KaTeX fonts, about +1.8 MB). No WebView.
+    implementation(libs.ratex.android)
     testImplementation(libs.junit)
     // Back-stack tests: the real nav graph on a TestNavHostController (Robolectric for the Android framework bits).
     testImplementation(libs.robolectric)

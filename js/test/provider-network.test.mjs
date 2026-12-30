@@ -106,13 +106,24 @@ test('patch 15: Android exclusion globs bypass the proxy', async () => {
 
 // #75 (patch 24): a proxy nothing listens on (a capture / VPN app's local proxy left configured after
 // it stopped) is skipped like Android's HTTP stack does, instead of failing every request.
-test('patch 24: refused proxy named in the cause', () => {
-  const saved = process.env.HTTPS_PROXY
+test('patch 24: refused proxy named in the cause (and IPv6 / loopback targets are not misattributed)', () => {
+  const savedHttps = process.env.HTTPS_PROXY
+  const savedHttp = process.env.HTTP_PROXY
   process.env.HTTPS_PROXY = 'http://127.0.0.1:9000'
+  process.env.HTTP_PROXY = 'http://127.0.0.1:9000'
   try {
     const refused = fetchFailed(coded('connect ECONNREFUSED 127.0.0.1:9000', { code: 'ECONNREFUSED', address: '127.0.0.1', port: 9000 }))
     assert.equal(describeTransportCause(refused, 'https://ollama.com/v1'), 'ECONNREFUSED ollama.com:443 via proxy 127.0.0.1:9000 (connection refused)')
-  } finally { if (saved === undefined) delete process.env.HTTPS_PROXY; else process.env.HTTPS_PROXY = saved }
+    // Loopback target bypasses proxy: never mislabel as "via proxy".
+    assert.equal(describeTransportCause(refused, 'http://localhost:9000/v1'), 'ECONNREFUSED localhost:9000 at 127.0.0.1:9000 (connection refused)')
+    // IPv6 literal proxy host with hex digits does not match a different IPv4 failure address.
+    process.env.HTTPS_PROXY = 'http://[2001:db8::1]:9000'
+    const otherIp = fetchFailed(coded('connect ECONNREFUSED 10.0.0.2:9000', { code: 'ECONNREFUSED', address: '10.0.0.2', port: 9000 }))
+    assert.equal(describeTransportCause(otherIp, 'https://ollama.com/v1'), 'ECONNREFUSED ollama.com:443 at 10.0.0.2:9000 (connection refused)')
+  } finally {
+    if (savedHttps === undefined) delete process.env.HTTPS_PROXY; else process.env.HTTPS_PROXY = savedHttps
+    if (savedHttp === undefined) delete process.env.HTTP_PROXY; else process.env.HTTP_PROXY = savedHttp
+  }
 })
 
 const lanAddress = Object.values(networkInterfaces()).flat().find(a => a?.family === 'IPv4' && !a.internal)?.address

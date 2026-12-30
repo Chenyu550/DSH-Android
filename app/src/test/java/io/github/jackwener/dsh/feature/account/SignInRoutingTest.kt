@@ -41,6 +41,12 @@ class SignInRoutingTest {
         assertEquals(WebNav.Returned, route("intent://account/login?result=ok#Intent;scheme=dsh-android;package=io.github.jackwener.dsh;end"))
         assertEquals(WebNav.Returned, route("intent://account/login?result=cancelled#Intent;scheme=dsh-android;end"))
         assertEquals(WebNav.Drop, route("dsh-android://settings/x"))
+        assertEquals(WebNav.Drop, route("intent://settings/x#Intent;scheme=dsh-android;end"))
+        assertEquals(WebNav.Drop, route("file:///etc/hosts"))
+        assertEquals(WebNav.Drop, route("content://com.example/secret"))
+        assertEquals(WebNav.Drop, route("android-app://com.example"))
+        assertEquals(WebNav.Drop, route("intent://etc/hosts#Intent;scheme=file;end"))
+        assertEquals(WebNav.Drop, route("intent://com.example/a#Intent;scheme=content;end"))
         assertTrue(SignInRouting.isCallback(Uri.parse("dsh-android://account/login?result=ok")))
         assertFalse(SignInRouting.isCallback(Uri.parse("https://account/login")))
         assertFalse(SignInRouting.isCallback(null))
@@ -51,6 +57,30 @@ class SignInRoutingTest {
         assertEquals(WebNav.Outside, route("weixin://dl/business/?t=x"))
         assertEquals(WebNav.Outside, route("mailto:support@deepseek.com"))
         assertEquals(WebNav.Outside, route("market://details?id=x"))
+    }
+
+    @Test fun `payment cashiers' app links leave the WebView (#98)`() {
+        assertEquals(WebNav.Outside, route("alipays://platformapi/startapp?saId=10000007&qrcode=https%3A%2F%2Fqr.alipay.com%2Fx"))
+        assertEquals(WebNav.Outside, route("ALIPAYS://platformapi/startApp?appId=20000067"))
+        assertEquals(WebNav.Outside, route("alipay://alipayclient/?x"))
+        assertEquals(WebNav.Outside, route("weixin://wap/pay?prepayid=x"))
+        assertEquals(WebNav.IntentUrl, route("intent://platformapi/startapp?saId=10000007#Intent;scheme=alipays;package=com.eg.android.AlipayGphone;end"))
+        // The cashier's own pages (the same-site hop before the jump) stay.
+        assertEquals(WebNav.Load, route("https://mclient.alipay.com/cashier/mobilepay.htm?x=1"))
+        assertEquals(WebNav.Load, route("https://render.alipay.com/p/s/i/?scheme=alipays%3A%2F%2Fplatformapi"))
+    }
+
+    @Test fun `an intent URL no app takes falls back as in Chrome`() {
+        // S.browser_fallback_url first (http(s) only), else the package's store page, else nothing.
+        assertEquals("https://example.com/a?b=1", SignInRouting.intentFallback(
+            "intent://scan/#Intent;scheme=zxing;package=com.google.zxing.client.android;S.browser_fallback_url=https%3A%2F%2Fexample.com%2Fa%3Fb%3D1;end"))
+        assertEquals("market://details?id=com.eg.android.AlipayGphone", SignInRouting.intentFallback(
+            "intent://platformapi/startapp#Intent;scheme=alipays;package=com.eg.android.AlipayGphone;end"))
+        assertEquals("market://details?id=com.x", SignInRouting.intentFallback(
+            "intent://a#Intent;scheme=x;package=com.x;S.browser_fallback_url=javascript%3Aalert(1);end"))
+        assertEquals(null, SignInRouting.intentFallback("intent://a#Intent;scheme=x;end"))
+        assertEquals(null, SignInRouting.intentFallback("intent://a#Intent;scheme=x;package=com.x%26referrer%3Dbad;end"))
+        assertEquals(null, SignInRouting.intentFallback("intent:%%%"))
     }
 
     @Test fun `Google's embedded-browser refusal is detected from its URL`() {

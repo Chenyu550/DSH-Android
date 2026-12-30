@@ -28,6 +28,8 @@ import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
 import java.io.File
 import java.io.IOException
+import java.util.concurrent.atomic.AtomicInteger
+import java.util.concurrent.atomic.AtomicReference
 import javax.inject.Inject
 import javax.inject.Singleton
 import javax.net.ssl.SSLSocket
@@ -97,17 +99,20 @@ data class AdbPairingFlow(
  * wireless-debugging code (SPAKE2 over TLS, [AdbPairing]), then connect to 127.0.0.1 on the TLS
  * port ([AdbConnection], port from mDNS or typed by the user) with DSH's key, which lives only in
  * app-private storage. Connections open on demand and close after a short idle time, so the
- * system's "wireless debugging connected" state does not linger. Shizuku stays first wherever it
- * is ready ([io.github.jackwener.dsh.core.platform.DeviceShell]).
+ * system's "wireless debugging connected" state does not linger; wireless debugging itself is
+ * turned back off then if DSH was the one that turned it on. Shizuku stays first wherever it is
+ * ready ([io.github.jackwener.dsh.core.platform.DeviceShell]).
  */
 @Singleton
 class LocalAdb @Inject constructor(@ApplicationContext private val context: Context) {
     private val prefs = context.getSharedPreferences("local_adb", Context.MODE_PRIVATE)
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private val connectLock = Mutex()
+    private val pairLock = Mutex()
     @Volatile private var conn: AdbConnection? = null
     @Volatile private var lastFailureAt = 0L
-    private var idleJob: Job? = null
+    private val inFlight = AtomicInteger(0)
+    private val idleJob = AtomicReference<Job?>(null)
     private var pairingMdns: AdbMdns? = null
     private var pairingTimeout: Job? = null
 
@@ -125,7 +130,7 @@ class LocalAdb @Inject constructor(@ApplicationContext private val context: Cont
         scope.launch(Dispatchers.Main) {
             ProcessLifecycleOwner.get().lifecycle.addObserver(object : DefaultLifecycleObserver {
                 override fun onStart(owner: LifecycleOwner) {
-                    if (_state.value is LocalAdbState.Unreachable) scope.launch { connect(userInitiated = true) }
+                    if (_state.value is LocalAdbState.Unreachable) scope.launch { connect(userInitiated = true, autoEnable = false) }
                 }
             })
         }
@@ -152,7 +157,7 @@ class LocalAdb @Inject constructor(@ApplicationContext private val context: Cont
         if (!supported || !paired || !enabled) return false
         if (conn?.isOpen == true) return true
         if (!force && _state.value is LocalAdbState.Unreachable && System.currentTimeMillis() - lastFailureAt < RETRY_AFTER_MS) return false
-        return connect(userInitiated = force) != null
+        return connect(userInitiated = force, autoEnable = true) != null
     }
 
     /** Runs [command] as the shell user; throws [IOException] when the channel is not usable. */
@@ -160,39 +165,52 @@ class LocalAdb @Inject constructor(@ApplicationContext private val context: Cont
         repeat(2) { attempt ->
             if (!ensureConnected(force = attempt > 0)) throw IOException(_state.value.reason)
             val c = conn ?: return@repeat
-            touch()
+            inFlight.incrementAndGet()
+            idleJob.getAndSet(null)?.cancel()
             try {
-                return withContext(Dispatchers.IO) { c.exec(command, timeoutMs) }
+                return kotlinx.coroutines.runInterruptible(Dispatchers.IO) { c.exec(command, timeoutMs) }
             } catch (_: AdbClosedException) {
                 // Closed (idle timeout, adbd restart) before the command went out: once more on a new connection.
-            } finally { touch() }
+            } finally {
+                if (inFlight.decrementAndGet() == 0) touch()
+            }
         }
         throw IOException(_state.value.reason)
     }
 
-    /** Closes an idle connection after [IDLE_MS]; the next command reconnects (about a second). */
+    /**
+     * Closes an idle connection after [IDLE_MS], and wireless debugging with it when DSH turned it on;
+     * the next command reconnects (a few seconds when it has to turn wireless debugging on again).
+     */
     private fun touch() {
-        idleJob?.cancel()
-        idleJob = scope.launch {
+        if (inFlight.get() > 0) return
+        val next = scope.launch {
             delay(IDLE_MS)
             connectLock.withLock {
+                if (inFlight.get() > 0) return@withLock
                 conn?.let { it.onClosed = null; it.close() }
                 conn = null
                 _state.update { if (it is LocalAdbState.Ready) it.copy(connected = false) else it }
+                restoreWirelessDebugging()
             }
         }
+        idleJob.getAndSet(next)?.cancel()
     }
 
     // ---- connect / disconnect ---------------------------------------------------------------
 
     /** Connects (port: [manualPort], else the last one, else mDNS); null when it failed (see [state]). */
-    suspend fun connect(manualPort: Int? = null, userInitiated: Boolean = false): AdbConnection? = connectLock.withLock {
+    suspend fun connect(manualPort: Int? = null, userInitiated: Boolean = false, autoEnable: Boolean = userInitiated): AdbConnection? = connectLock.withLock {
         conn?.takeIf { it.isOpen }?.let { return it }
         if (!supported || !paired) return null
+        if (manualPort != null && manualPort !in 1..65535) {
+            _state.value = LocalAdbState.Unreachable(LocalAdbState.Issue.Failed, "invalid port $manualPort")
+            return null
+        }
         if (userInitiated) prefs.edit().putBoolean(KEY_ENABLED, true).apply()
         if (!enabled) return null
         _state.value = LocalAdbState.Connecting
-        val result = runCatching { withContext(Dispatchers.IO) { open(manualPort) } }
+        val result = runCatching { withContext(Dispatchers.IO) { open(manualPort, autoEnable) } }
         val c = result.getOrNull()
         if (c == null) {
             val e = result.exceptionOrNull()
@@ -201,12 +219,19 @@ class LocalAdb @Inject constructor(@ApplicationContext private val context: Cont
             _state.value = LocalAdbState.failed(e)
             return null
         }
-        c.onClosed = { err -> onLost(c, err) }
         conn = c
-        val uid = runCatching { c.exec("id -u", 10_000).output.trim().toIntOrNull() }.getOrNull()
+        c.onClosed = { err -> onLost(c, err) }
+        if (!c.isOpen) {
+            onLost(c, null)
+            return null
+        }
+        val uid = withContext(Dispatchers.IO) {
+            val u = runCatching { c.exec("id -u", 10_000).output.trim().toIntOrNull() }.getOrNull()
+            selfGrantSecureSettings(c)
+            u
+        }
         if (uid != null) prefs.edit().putInt(KEY_UID, uid).apply()
         _state.value = LocalAdbState.Ready(connected = true, uid = uid)
-        selfGrantSecureSettings(c)
         touch()
         return c
     }
@@ -215,8 +240,10 @@ class LocalAdb @Inject constructor(@ApplicationContext private val context: Cont
         if (conn !== c) return
         conn = null
         Log.i(TAG, "connection lost: $err")
-        // Wireless debugging turned off, Wi-Fi changed, …: find out now so the card tells the truth.
-        scope.launch { delay(1_000); connect() }
+        // Turned off by the user or the system (Wi-Fi changed): if it comes back on, it is not ours to turn off.
+        if (!wirelessDebuggingOn()) prefs.edit().remove(KEY_WE_ENABLED_WIFI).apply()
+        // Wireless debugging turned off, Wi-Fi changed, …: probe without flipping wireless debugging back on.
+        scope.launch { delay(1_000); connect(autoEnable = false) }
     }
 
     /** 断开: closes the connection and stays off until the user connects again. */
@@ -226,13 +253,14 @@ class LocalAdb @Inject constructor(@ApplicationContext private val context: Cont
             connectLock.withLock {
                 conn?.let { it.onClosed = null; it.close() }
                 conn = null
-                idleJob?.cancel()
+                idleJob.getAndSet(null)?.cancel()
                 _state.value = if (paired) LocalAdbState.Off else LocalAdbState.NotPaired
+                restoreWirelessDebugging()
             }
         }
     }
 
-    private suspend fun open(manualPort: Int?): AdbConnection {
+    private suspend fun open(manualPort: Int?, autoEnable: Boolean): AdbConnection {
         val candidates = buildList {
             manualPort?.let { add(it) }
             prefs.getInt(KEY_PORT, 0).takeIf { it > 0 && it != manualPort }?.let { add(it) }
@@ -242,10 +270,9 @@ class LocalAdb @Inject constructor(@ApplicationContext private val context: Cont
             try { return openOn(port) } catch (e: AdbNotPairedException) { throw e } catch (e: IOException) { last = e }
         }
         if (manualPort != null) throw last ?: NoPortException("port $manualPort did not answer")
-        // After a reboot wireless debugging is usually off; with WRITE_SECURE_SETTINGS (granted to
-        // ourselves over this channel before) turn it back on, as Shizuku's start-on-boot does.
-        val port = findConnectPort(MDNS_WAIT_MS)
-            ?: (if (turnOnWirelessDebugging()) findConnectPort(MDNS_WAIT_AFTER_ENABLE_MS) else null)
+        // Wireless debugging is off after a reboot or our own idle close; with WRITE_SECURE_SETTINGS
+        // (granted to ourselves over this channel before) turn it on, as Shizuku's start-on-boot does.
+        val port = (if (autoEnable && turnOnWirelessDebugging()) findConnectPort(MDNS_WAIT_AFTER_ENABLE_MS) else findConnectPort(MDNS_WAIT_MS))
             ?: throw NoPortException("no wireless-debugging service found (is it on, with Wi-Fi connected?)")
         return openOn(port)
     }
@@ -261,11 +288,21 @@ class LocalAdb @Inject constructor(@ApplicationContext private val context: Cont
 
     private fun canWriteSecureSettings() = context.checkSelfPermission(WRITE_SECURE_SETTINGS) == PackageManager.PERMISSION_GRANTED
 
+    private fun wirelessDebuggingOn() = runCatching { Settings.Global.getInt(context.contentResolver, ADB_WIFI_ENABLED, 0) == 1 }.getOrDefault(false)
+
+    /** True when this call turned wireless debugging on (it was off); remembered so [restoreWirelessDebugging] turns it off again. */
     private fun turnOnWirelessDebugging(): Boolean {
-        if (!canWriteSecureSettings()) return false
-        val on = runCatching { Settings.Global.getInt(context.contentResolver, ADB_WIFI_ENABLED, 0) == 1 }.getOrDefault(false)
-        if (on) return false
-        return runCatching { Settings.Global.putInt(context.contentResolver, ADB_WIFI_ENABLED, 1) }.getOrDefault(false)
+        if (!canWriteSecureSettings() || wirelessDebuggingOn()) return false
+        val ok = runCatching { Settings.Global.putInt(context.contentResolver, ADB_WIFI_ENABLED, 1) }.getOrDefault(false)
+        if (ok) prefs.edit().putBoolean(KEY_WE_ENABLED_WIFI, true).apply()
+        return ok
+    }
+
+    /** Wireless debugging is a system-wide switch: turn it off only when DSH turned it on, never the user's own. */
+    private fun restoreWirelessDebugging() {
+        if (!prefs.getBoolean(KEY_WE_ENABLED_WIFI, false)) return
+        prefs.edit().remove(KEY_WE_ENABLED_WIFI).apply()
+        if (canWriteSecureSettings() && wirelessDebuggingOn()) runCatching { Settings.Global.putInt(context.contentResolver, ADB_WIFI_ENABLED, 0) }
     }
 
     /** One-time `pm grant` of WRITE_SECURE_SETTINGS (a development permission the shell user may grant). */
@@ -303,36 +340,47 @@ class LocalAdb @Inject constructor(@ApplicationContext private val context: Cont
         scope.launch(Dispatchers.Main) { m.stop() }
     }
 
+    /** Starts [pair] on the application scope (for BroadcastReceiver replies bounded by ANR timeout). */
+    fun pairInBackground(code: String, port: Int? = null): Job = scope.launch { pair(code, port) }
+
+    /** Runs [block] on the application scope (used by [AdbPairingReceiver] to bound `goAsync()`). */
+    internal fun launchAsync(block: suspend () -> Unit): Job = scope.launch { block() }
+
     /**
      * Pairs with [code] on [port] (else the port mDNS found), then connects. Returns true on success;
      * failures land in [pairing] (and the notification) so the user can retry.
      */
     suspend fun pair(code: String, port: Int? = null): Boolean {
-        val digits = code.filter { it.isDigit() }
-        val p = port ?: _pairing.value?.port
-        if (_pairing.value == null) _pairing.value = AdbPairingFlow(port = p)
-        if (p == null) {
-            fail(AdbPairingException.Kind.NoService, "pairing port unknown")
-            return false
+        if (!pairLock.tryLock()) return false
+        try {
+            val digits = code.filter { it.isDigit() }
+            val p = (port ?: _pairing.value?.port)?.takeIf { it in 1..65535 }
+            if (_pairing.value == null) _pairing.value = AdbPairingFlow(port = p)
+            if (p == null) {
+                fail(AdbPairingException.Kind.NoService, "pairing port unknown")
+                return false
+            }
+            _pairing.update { it?.copy(busy = true, error = null, errorDetail = null) }
+            AdbPairingNotifier.showBusy(context)
+            val err = runCatching {
+                withContext(Dispatchers.IO) { AdbPairing(key, ::exportKeyingMaterial).pair(LOCALHOST, p, digits) }
+            }.exceptionOrNull()
+            if (err != null) {
+                val e = err as? AdbPairingException ?: AdbPairingException(AdbPairingException.Kind.Other, err.message ?: err.javaClass.simpleName, err)
+                Log.i(TAG, "pairing failed: ${e.kind} ${e.message}")
+                fail(e.kind, e.message)
+                return false
+            }
+            prefs.edit().putBoolean(KEY_PAIRED, true).putBoolean(KEY_ENABLED, true).remove(KEY_PORT).apply()
+            stopPairingDiscovery()
+            pairingTimeout?.cancel()
+            _pairing.value = null
+            val c = connect(userInitiated = true)
+            AdbPairingNotifier.showDone(context, connected = c != null)
+            return true
+        } finally {
+            pairLock.unlock()
         }
-        _pairing.update { it?.copy(busy = true, error = null, errorDetail = null) }
-        AdbPairingNotifier.showBusy(context)
-        val err = runCatching {
-            withContext(Dispatchers.IO) { AdbPairing(key, ::exportKeyingMaterial).pair(LOCALHOST, p, digits) }
-        }.exceptionOrNull()
-        if (err != null) {
-            val e = err as? AdbPairingException ?: AdbPairingException(AdbPairingException.Kind.Other, err.message ?: err.javaClass.simpleName, err)
-            Log.i(TAG, "pairing failed: ${e.kind} ${e.message}")
-            fail(e.kind, e.message)
-            return false
-        }
-        prefs.edit().putBoolean(KEY_PAIRED, true).putBoolean(KEY_ENABLED, true).remove(KEY_PORT).apply()
-        stopPairingDiscovery()
-        pairingTimeout?.cancel()
-        _pairing.value = null
-        val c = connect(userInitiated = true)
-        AdbPairingNotifier.showDone(context, connected = c != null)
-        return true
     }
 
     private fun fail(kind: AdbPairingException.Kind, detail: String?) {
@@ -363,6 +411,7 @@ class LocalAdb @Inject constructor(@ApplicationContext private val context: Cont
         private const val KEY_ENABLED = "enabled"
         private const val KEY_PORT = "port"
         private const val KEY_UID = "uid"
+        private const val KEY_WE_ENABLED_WIFI = "we_enabled_wifi"
         private const val WRITE_SECURE_SETTINGS = "android.permission.WRITE_SECURE_SETTINGS"
         private const val ADB_WIFI_ENABLED = "adb_wifi_enabled"
         private const val RETRY_AFTER_MS = 20_000L

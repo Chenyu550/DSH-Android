@@ -19,6 +19,10 @@ import android.provider.AlarmClock
 import android.provider.Settings
 import dagger.hilt.android.qualifiers.ApplicationContext
 import io.github.jackwener.dsh.core.capability.ActivityLauncher
+import io.github.jackwener.dsh.core.capability.Card
+import io.github.jackwener.dsh.core.capability.CardAction
+import io.github.jackwener.dsh.core.capability.UndoLedger
+import io.github.jackwener.dsh.R
 import io.github.jackwener.dsh.core.capability.AlarmCheck
 import io.github.jackwener.dsh.core.capability.CallContext
 import io.github.jackwener.dsh.core.capability.InvalidArgsException
@@ -52,6 +56,7 @@ class SystemTools @Inject constructor(
     private val gate: ShellGate,
     private val launcher: ActivityLauncher,
     private val termux: TermuxBridge,
+    private val undo: UndoLedger,
 ) : ToolSet {
     /** Shell-user commands: Shizuku, else DSH's own wireless-debugging ADB channel (#71). */
     private val deviceShell get() = gate.shell
@@ -95,8 +100,36 @@ class SystemTools @Inject constructor(
             { ToolResult.error("failed", "Could not $what ($reason) and the system page failed to open: ${it.message}") })
     }
 
+    private fun str(id: Int, vararg a: Any) = context.getString(id, *a)
+    private fun onOff(on: Boolean) = str(if (on) R.string.on else R.string.off)
+    private fun ringerName(mode: Int) = str(when (mode) { AudioManager.RINGER_MODE_SILENT -> R.string.card_ringer_silent; AudioManager.RINGER_MODE_VIBRATE -> R.string.card_ringer_vibrate; else -> R.string.card_ringer_normal })
+    private fun streamLabel(name: String?) = str(R.string.card_volume, str(when (name) {
+        "ring" -> R.string.card_stream_ring; "alarm" -> R.string.card_stream_alarm; "notification" -> R.string.card_stream_notification
+        "call" -> R.string.card_stream_call; else -> R.string.card_stream_music
+    }))
+    private fun pct(index: Int, max: Int) = "${if (max > 0) (index * 100 + max / 2) / max else 0}%"
+
+    /**
+     * A Change card for a call that changed [label] from [from] to [to], undoable from the card while [read]
+     * still returns [expected] (docs/RESULT-CARDS.md §3).
+     */
+    private fun change(call: CallContext, tool: String, label: String, from: String?, to: String, expected: String? = null,
+                       read: (suspend () -> String?)? = null, restore: (suspend () -> Unit)? = null): Card.Change {
+        val undoable = from != null && from != to && expected != null && read != null && restore != null && call.sessionId.isNotEmpty() && call.callId.isNotEmpty()
+        if (undoable) undo.record(call, UndoLedger.Entry(tool, label, from!!, to, expected!!, read!!, restore!!))
+        return Card.Change(label, to, from, undoable, if (undoable) listOf(CardAction.Undo) else emptyList())
+    }
+
+    /** A shell toggle that went through: Change card, undone by the opposite command while [state] still reads [on]. */
+    private fun toggled(call: CallContext, tool: String, label: String, on: Boolean, cmd: (Boolean) -> String, state: suspend () -> Boolean?): Card.Change =
+        change(call, tool, label, onOff(!on), onOff(on), on.toString(), { state()?.toString() }, {
+            val r = run(cmd(!on)); if (r.code != 0) error(r.output.ifBlank { "exit ${r.code}" })
+        })
+
     private companion object {
         const val SCREEN_DESC = io.github.jackwener.dsh.core.capability.SchemaBuilder.SCREEN_DESC
+        val SETTING_NAMESPACES = setOf("system", "secure", "global")
+        val SETTING_KEY = Regex("^[A-Za-z0-9_.]+$")
     }
 
     override val tools = listOf(
@@ -117,14 +150,23 @@ class SystemTools @Inject constructor(
                 val stat = StatFs(Environment.getExternalStorageDirectory().path)
                 val nm = context.getSystemService(NotificationManager::class.java)
                 val km = context.getSystemService(android.app.KeyguardManager::class.java)
-                return ToolResult.text(buildString {
+                val dnd = nm.currentInterruptionFilter != NotificationManager.INTERRUPTION_FILTER_ALL
+                val gb = { b: Long -> "%.1f GB".format(b / 1e9) }
+                val card = Card.Facts(str(R.string.card_device_status), listOf(
+                    Card.Fact(str(R.string.card_battery), "$level%" + if (plugged) " · " + str(R.string.card_charging) else ""),
+                    Card.Fact(str(R.string.card_network), when { caps == null -> str(R.string.card_offline); else -> net }),
+                    Card.Fact(str(R.string.card_storage), str(R.string.card_storage_free, gb(stat.availableBytes), gb(stat.totalBytes))),
+                    Card.Fact(str(R.string.card_ringer), ringerName(audio.ringerMode)),
+                    Card.Fact(str(R.string.card_dnd), onOff(dnd)),
+                ), emphasis = level?.let { "$it%" })
+                return ToolResult.text(card = card, text = buildString {
                     appendLine("time: ${java.time.ZonedDateTime.now()}")
                     appendLine("battery: $level%${if (plugged) ", charging" else ""}")
                     appendLine("network: $net")
                     appendLine("storage: ${"%.1f".format(stat.availableBytes / 1e9)}GB free of ${"%.1f".format(stat.totalBytes / 1e9)}GB")
                     appendLine("ringer: ${when (audio.ringerMode) { AudioManager.RINGER_MODE_SILENT -> "silent"; AudioManager.RINGER_MODE_VIBRATE -> "vibrate"; else -> "normal" }}")
                     appendLine("volume music ${audio.getStreamVolume(AudioManager.STREAM_MUSIC)}/${audio.getStreamMaxVolume(AudioManager.STREAM_MUSIC)}, ring ${audio.getStreamVolume(AudioManager.STREAM_RING)}/${audio.getStreamMaxVolume(AudioManager.STREAM_RING)}")
-                    appendLine("do-not-disturb: ${nm.currentInterruptionFilter != NotificationManager.INTERRUPTION_FILTER_ALL}")
+                    appendLine("do-not-disturb: $dnd")
                     appendLine("locked: ${km.isKeyguardLocked}${if (km.isKeyguardLocked && !km.isDeviceSecure) " (swipe only)" else ""}, screen ${if (context.getSystemService(android.os.PowerManager::class.java).isInteractive) "on" else "off"}")
                     append("location enabled: ${context.getSystemService(LocationManager::class.java).isLocationEnabled} (location_get for coordinates)")
                 })
@@ -142,12 +184,13 @@ class SystemTools @Inject constructor(
                 val nm = context.getSystemService(NotificationManager::class.java)
                 val mode = args.reqStr("mode")
                 // Entering or leaving silent toggles Do Not Disturb, which needs DND access since Android 7.
-                val fromSilent = audio.ringerMode == AudioManager.RINGER_MODE_SILENT
+                val before = audio.ringerMode
+                val fromSilent = before == AudioManager.RINGER_MODE_SILENT
                 if ((mode == "silent" || fromSilent) && !nm.isNotificationPolicyAccessGranted) throw PermissionMissingException("Do Not Disturb access")
-                try {
-                    audio.ringerMode = when (mode) { "silent" -> AudioManager.RINGER_MODE_SILENT; "vibrate" -> AudioManager.RINGER_MODE_VIBRATE; else -> AudioManager.RINGER_MODE_NORMAL }
-                } catch (e: SecurityException) { throw PermissionMissingException("Do Not Disturb access") }
-                return ToolResult.text("Ringer mode: $mode")
+                val target = when (mode) { "silent" -> AudioManager.RINGER_MODE_SILENT; "vibrate" -> AudioManager.RINGER_MODE_VIBRATE; else -> AudioManager.RINGER_MODE_NORMAL }
+                try { audio.ringerMode = target } catch (e: SecurityException) { throw PermissionMissingException("Do Not Disturb access") }
+                return ToolResult.text("Ringer mode: $mode", change(call, name, str(R.string.card_ringer), ringerName(before), ringerName(target), target.toString(),
+                    { audio.ringerMode.toString() }, { audio.ringerMode = before }))
             }
         },
         object : Tool("volume_set", ToolGroup.System, Risk.write, false, "Set a volume stream to a percentage (0-100).", {
@@ -158,9 +201,12 @@ class SystemTools @Inject constructor(
                 val s = streamOf(args.str("stream"))
                 val pct = (args.int("percent") ?: 0).coerceIn(0, 100)
                 val max = audio.getStreamMaxVolume(s)
+                val before = audio.getStreamVolume(s)
                 try { audio.setStreamVolume(s, (max * pct + 50) / 100, 0) }
                 catch (e: SecurityException) { throw PermissionMissingException("Do Not Disturb access") } // ring/notification 0 ↔ silent
-                return ToolResult.text("Volume ${args.str("stream") ?: "music"} = $pct% (${audio.getStreamVolume(s)}/$max)")
+                val after = audio.getStreamVolume(s)
+                return ToolResult.text("Volume ${args.str("stream") ?: "music"} = $pct% ($after/$max)", change(call, name, streamLabel(args.str("stream")),
+                    pct(before, max), pct(after, max), after.toString(), { audio.getStreamVolume(s).toString() }, { audio.setStreamVolume(s, before, 0) }))
             }
         },
         object : Tool("dnd_set", ToolGroup.System, Risk.write, false, "Turn Do Not Disturb on or off.", {
@@ -169,8 +215,13 @@ class SystemTools @Inject constructor(
             override suspend fun invoke(args: JsonObject, call: CallContext): ToolResult {
                 val nm = context.getSystemService(NotificationManager::class.java)
                 if (!nm.isNotificationPolicyAccessGranted) throw PermissionMissingException("Do Not Disturb access")
-                nm.setInterruptionFilter(if (args.bool("on") == true) NotificationManager.INTERRUPTION_FILTER_PRIORITY else NotificationManager.INTERRUPTION_FILTER_ALL)
-                return ToolResult.text("Do Not Disturb ${if (args.bool("on") == true) "on" else "off"}")
+                val before = nm.currentInterruptionFilter
+                val on = args.bool("on") == true
+                val target = if (on) NotificationManager.INTERRUPTION_FILTER_PRIORITY else NotificationManager.INTERRUPTION_FILTER_ALL
+                nm.setInterruptionFilter(target)
+                val wasOn = before != NotificationManager.INTERRUPTION_FILTER_ALL
+                return ToolResult.text("Do Not Disturb ${if (on) "on" else "off"}", change(call, name, str(R.string.card_dnd), onOff(wasOn), onOff(on),
+                    target.toString(), { nm.currentInterruptionFilter.toString() }, { nm.setInterruptionFilter(before) }))
             }
         },
         object : Tool("brightness_set", ToolGroup.System, Risk.write, false,
@@ -180,16 +231,26 @@ class SystemTools @Inject constructor(
             override suspend fun invoke(args: JsonObject, call: CallContext): ToolResult {
                 if (!Settings.System.canWrite(context)) throw PermissionMissingException("Modify system settings")
                 val cr = context.contentResolver
+                val mode0 = Settings.System.getInt(cr, Settings.System.SCREEN_BRIGHTNESS_MODE, Settings.System.SCREEN_BRIGHTNESS_MODE_MANUAL)
+                val raw0 = Settings.System.getInt(cr, Settings.System.SCREEN_BRIGHTNESS, 128)
+                fun state() = "${Settings.System.getInt(cr, Settings.System.SCREEN_BRIGHTNESS_MODE, -1)}/${Settings.System.getInt(cr, Settings.System.SCREEN_BRIGHTNESS, -1)}"
+                fun shown(mode: Int, raw: Int) = if (mode == Settings.System.SCREEN_BRIGHTNESS_MODE_AUTOMATIC) str(R.string.card_brightness_auto)
+                    else "${Math.round(Math.pow(raw / 255.0, 1 / 2.2) * 100)}%"
+                val restore: suspend () -> Unit = {
+                    Settings.System.putInt(cr, Settings.System.SCREEN_BRIGHTNESS, raw0)
+                    Settings.System.putInt(cr, Settings.System.SCREEN_BRIGHTNESS_MODE, mode0)
+                }
                 if (args.bool("auto") == true) {
                     Settings.System.putInt(cr, Settings.System.SCREEN_BRIGHTNESS_MODE, Settings.System.SCREEN_BRIGHTNESS_MODE_AUTOMATIC)
-                    return ToolResult.text("Adaptive brightness on")
+                    return ToolResult.text("Adaptive brightness on", change(call, name, str(R.string.card_brightness), shown(mode0, raw0),
+                        str(R.string.card_brightness_auto), state(), { state() }, restore))
                 }
                 val pct = (args.int("percent") ?: throw InvalidArgsException("percent or auto")).coerceIn(0, 100)
                 Settings.System.putInt(cr, Settings.System.SCREEN_BRIGHTNESS_MODE, Settings.System.SCREEN_BRIGHTNESS_MODE_MANUAL)
                 // The system slider is perceptual (roughly gamma 2.2), so 50% on it is ~22% of the raw 0..255 range.
                 val raw = (Math.pow(pct / 100.0, 2.2) * 255).toInt().coerceIn(1, 255)
                 Settings.System.putInt(cr, Settings.System.SCREEN_BRIGHTNESS, raw)
-                return ToolResult.text("Brightness $pct%")
+                return ToolResult.text("Brightness $pct%", change(call, name, str(R.string.card_brightness), shown(mode0, raw0), "$pct%", state(), { state() }, restore))
             }
         },
         object : Tool("flashlight", ToolGroup.System, Risk.write, false, "Turn the flashlight on or off.", {
@@ -199,11 +260,27 @@ class SystemTools @Inject constructor(
                 val cm = context.getSystemService(CameraManager::class.java)
                 val id = cm.cameraIdList.firstOrNull { cm.getCameraCharacteristics(it).get(CameraCharacteristics.FLASH_INFO_AVAILABLE) == true }
                     ?: return ToolResult.error("unsupported", "This phone has no camera flash.")
-                try { cm.setTorchMode(id, args.bool("on") == true) }
+                val on = args.bool("on") == true
+                val before = torch(cm, id)
+                try { cm.setTorchMode(id, on) }
                 catch (e: android.hardware.camera2.CameraAccessException) {
                     return ToolResult.error("failed", "The flashlight is unavailable right now (the camera is in use by another app). Try again after closing the camera.")
                 }
-                return ToolResult.text("Flashlight ${if (args.bool("on") == true) "on" else "off"}")
+                return ToolResult.text("Flashlight ${if (on) "on" else "off"}", change(call, name, str(R.string.card_flashlight), before?.let(::onOff), onOff(on),
+                    on.toString(), { torch(cm, id)?.toString() }, { cm.setTorchMode(id, before!!) }))
+            }
+
+            /** The torch's state: Android only reports it through a callback, which answers at once when registered. */
+            private suspend fun torch(cm: CameraManager, id: String): Boolean? {
+                val state = kotlinx.coroutines.CompletableDeferred<Boolean>()
+                val cb = object : CameraManager.TorchCallback() {
+                    override fun onTorchModeChanged(cameraId: String, enabled: Boolean) { if (cameraId == id) state.complete(enabled) }
+                    override fun onTorchModeUnavailable(cameraId: String) { if (cameraId == id) state.cancel() }
+                }
+                return try {
+                    cm.registerTorchCallback(cb, android.os.Handler(android.os.Looper.getMainLooper()))
+                    kotlinx.coroutines.withTimeoutOrNull(1_000) { runCatching { state.await() }.getOrNull() }
+                } finally { runCatching { cm.unregisterTorchCallback(cb) } }
             }
         },
         // needsUnlock = true: the clock app handles the request in an activity, which Android only starts
@@ -250,7 +327,12 @@ class SystemTools @Inject constructor(
                     catch (e: SecurityException) { return ToolResult.error("failed", "The clock app refused the request: ${e.message}") }
                 if (!sent.ok) return sent
                 if (timer != null) return sent.appendText("Some clock apps show a confirmation page instead of starting silently; check the screen if it matters.")
+                    .withCard(Card.Event(args.str("label") ?: str(R.string.card_timer), at = System.currentTimeMillis() + timer * 1000L,
+                        time = io.github.jackwener.dsh.core.designsystem.Fmt.duration(context, timer * 1000L),
+                        actions = listOf(CardAction.Open("action:" + AlarmClock.ACTION_SHOW_TIMERS))))
                 val expected = AlarmCheck.nextRing(java.time.ZonedDateTime.now(), args.int("hour")!!, args.int("minute") ?: 0, days).toInstant().toEpochMilli()
+                val card = Card.Event(args.str("label") ?: str(R.string.card_alarm), at = expected, time = "%02d:%02d".format(args.int("hour"), args.int("minute") ?: 0),
+                    repeat = repeatText(days), actions = listOf(CardAction.Open("action:" + AlarmClock.ACTION_SHOW_ALARMS)))
                 // The clock app saves asynchronously: give it a few seconds to publish the new next alarm.
                 var after = nextAlarm()
                 var verdict = AlarmCheck.verdict(before, after, expected)
@@ -260,7 +342,7 @@ class SystemTools @Inject constructor(
                     after = nextAlarm(); verdict = AlarmCheck.verdict(before, after, expected)
                 }
                 val next = after?.let(::clock) ?: "none"
-                return sent.appendText("verification: ${verdict.id} — " + when (verdict) {
+                return sent.withCard(card).appendText("verification: ${verdict.id} — " + when (verdict) {
                     AlarmCheck.Verdict.Verified -> "the system's next alarm is now ${clock(expected)}, the one just set."
                     AlarmCheck.Verdict.EarlierAlarmFirst -> "another alarm rings first ($next), so the new one (due ${clock(expected)}) cannot be confirmed this way. " +
                         "Check the alarm list (alarm_show) if it matters."
@@ -268,6 +350,15 @@ class SystemTools @Inject constructor(
                         "(some clock apps show a confirmation page instead). Check the screen and the alarm list (alarm_show) before telling the user it is set."
                     AlarmCheck.Verdict.Unknown -> "the system reports no alarms at all (this clock app may not report them). " +
                         "Check the alarm list (alarm_show) before telling the user it is set."
+                })
+            }
+
+            /** Mon=1 … Sun=7 as the phone's short weekday names. */
+            private fun repeatText(days: List<Int>): String? = when {
+                days.isEmpty() -> null
+                days.toSet().size == 7 -> str(R.string.card_repeat_daily)
+                else -> str(R.string.card_repeat_weekly, days.distinct().sorted().joinToString(" ") {
+                    java.time.DayOfWeek.of(it).getDisplayName(java.time.format.TextStyle.SHORT, context.resources.configuration.locales[0])
                 })
             }
         },
@@ -292,7 +383,10 @@ class SystemTools @Inject constructor(
                 val on = args.bool("on") == true
                 if (runCatching { context.getSystemService(WifiManager::class.java).isWifiEnabled }.getOrNull() == on)
                     return ToolResult.text("Wi-Fi is already ${if (on) "on" else "off"}; nothing to do.")
-                if (gate.acquire(call, name, optional = true)) shellOrNull("svc wifi ${if (on) "enable" else "disable"}", "switch Wi-Fi ${if (on) "on" else "off"}")?.let { return it }
+                if (gate.acquire(call, name, optional = true)) shellOrNull("svc wifi ${if (on) "enable" else "disable"}", "switch Wi-Fi ${if (on) "on" else "off"}")?.let {
+                    return it.withCard(toggled(call, name, str(R.string.card_wifi), on, { v -> "svc wifi ${if (v) "enable" else "disable"}" }) {
+                        runCatching { context.getSystemService(WifiManager::class.java).isWifiEnabled }.getOrNull() })
+                }
                 return openForUser(Intent(Settings.Panel.ACTION_WIFI), "switch Wi-Fi ${if (on) "on" else "off"}")
             }
         },
@@ -304,7 +398,10 @@ class SystemTools @Inject constructor(
                 val adapter = runCatching { context.getSystemService(android.bluetooth.BluetoothManager::class.java).adapter }.getOrNull()
                 if (adapter == null) return ToolResult.error("unsupported", "This phone has no Bluetooth adapter.")
                 if (runCatching { adapter.isEnabled }.getOrNull() == on) return ToolResult.text("Bluetooth is already ${if (on) "on" else "off"}; nothing to do.")
-                if (gate.acquire(call, name, optional = true)) shellOrNull("cmd bluetooth_manager ${if (on) "enable" else "disable"}", "switch Bluetooth ${if (on) "on" else "off"}")?.let { return it }
+                if (gate.acquire(call, name, optional = true)) shellOrNull("cmd bluetooth_manager ${if (on) "enable" else "disable"}", "switch Bluetooth ${if (on) "on" else "off"}")?.let {
+                    return it.withCard(toggled(call, name, str(R.string.card_bluetooth), on, { v -> "cmd bluetooth_manager ${if (v) "enable" else "disable"}" }) {
+                        runCatching { adapter.isEnabled }.getOrNull() })
+                }
                 val canAsk = on && (android.os.Build.VERSION.SDK_INT < 31 || context.checkSelfPermission(android.Manifest.permission.BLUETOOTH_CONNECT) == android.content.pm.PackageManager.PERMISSION_GRANTED)
                 return openForUser(if (canAsk) Intent(android.bluetooth.BluetoothAdapter.ACTION_REQUEST_ENABLE) else Intent(Settings.ACTION_BLUETOOTH_SETTINGS),
                     "switch Bluetooth ${if (on) "on" else "off"}")
@@ -315,9 +412,15 @@ class SystemTools @Inject constructor(
             { bool("on", "", required = true) }, ShellUse.Fallback, "open the system Internet panel and the user taps the switch") {
             override suspend fun invoke(args: JsonObject, call: CallContext): ToolResult {
                 val on = args.bool("on") == true
-                if (gate.acquire(call, name, optional = true)) shellOrNull("svc data ${if (on) "enable" else "disable"}", "switch mobile data ${if (on) "on" else "off"}")?.let { return it }
+                val before = mobileData()
+                if (gate.acquire(call, name, optional = true)) shellOrNull("svc data ${if (on) "enable" else "disable"}", "switch mobile data ${if (on) "on" else "off"}")?.let {
+                    // Already in that state: nothing changed, so nothing to undo.
+                    return if (before == on) it else it.withCard(toggled(call, name, str(R.string.card_mobile_data), on, { v -> "svc data ${if (v) "enable" else "disable"}" }) { mobileData() })
+                }
                 return openForUser(Intent(Settings.Panel.ACTION_INTERNET_CONNECTIVITY), "switch mobile data ${if (on) "on" else "off"}")
             }
+
+            private fun mobileData(): Boolean? = runCatching { Settings.Global.getInt(context.contentResolver, "mobile_data") == 1 }.getOrNull()
         },
         object : Tool("setting_get", ToolGroup.System, Risk.read, false,
             "Read Android settings: one key, or (key omitted, needs shell access) every key in a namespace matching filter. Common keys: " +
@@ -328,8 +431,13 @@ class SystemTools @Inject constructor(
                 string("key", "Setting key (omit to list)"); string("filter", "When listing: only keys containing this")
             }, ShellUse.Fallback, "read public keys directly (listing and hidden keys need shell access)") {
             override suspend fun invoke(args: JsonObject, call: CallContext): ToolResult {
-                val ns = args.reqStr("namespace")
-                val key = args.str("key")?.filter { it.isLetterOrDigit() || it in "_." }
+                val ns = args.reqStr("namespace").takeIf { it in SETTING_NAMESPACES }
+                    ?: throw InvalidArgsException("namespace must be one of: system, secure, global")
+                val rawKey = args.str("key")
+                val key = rawKey?.let {
+                    if (!SETTING_KEY.matches(it)) throw InvalidArgsException("invalid setting key: $it")
+                    it
+                }
                 if (key == null) {
                     val r = runCatching { run("settings list $ns") }.getOrNull()
                         ?: return ToolResult.error("shizuku_unavailable", "Listing settings needs shell access (${deviceShell.reason()}); read a specific key instead.")
@@ -342,10 +450,11 @@ class SystemTools @Inject constructor(
                 val direct = runCatching {
                     when (ns) { "system" -> Settings.System.getString(cr, key); "secure" -> Settings.Secure.getString(cr, key); else -> Settings.Global.getString(cr, key) }
                 }
-                direct.getOrNull()?.let { return ToolResult.text("$ns $key = $it") }
+                fun card(v: String) = Card.Facts(str(R.string.card_setting), listOf(Card.Fact("$ns.$key", v)), actions = listOf(CardAction.Copy(v)))
+                direct.getOrNull()?.let { return ToolResult.text("$ns $key = $it", card(it)) }
                 if (deviceShell.available()) {
                     val r = deviceShell.exec("settings get $ns $key")
-                    if (r.code == 0) return ToolResult.text("$ns $key = ${r.output.trim()} (via ${r.via})")
+                    if (r.code == 0) return ToolResult.text("$ns $key = ${r.output.trim()} (via ${r.via})", card(r.output.trim()))
                 }
                 return if (direct.isFailure) ToolResult.error("not_authorized", "Android does not let apps read $ns/$key (${direct.exceptionOrNull()?.javaClass?.simpleName}); it needs shell access (Shizuku or wireless-debugging ADB).")
                 else ToolResult.text("$ns $key is not set (null).")
@@ -368,7 +477,10 @@ class SystemTools @Inject constructor(
                             "DSH is in the background without 'Allow all the time' location access; ask the user to grant it or open DSH and retry." else "The phone may be indoors; try again or use precise=false."))
                 val ageS = ((System.currentTimeMillis() - loc.time) / 1000).coerceAtLeast(0)
                 val address = Locator.address(context, loc.latitude, loc.longitude)
-                return ToolResult.text(buildString {
+                val coords = "%.6f,%.6f".format(java.util.Locale.US, loc.latitude, loc.longitude)
+                val card = Card.Place(loc.latitude, loc.longitude, str(R.string.card_location), address, loc.accuracy.toInt(),
+                    listOf(CardAction.Navigate(loc.latitude, loc.longitude, address), CardAction.Copy(address ?: coords)))
+                return ToolResult.text(card = card, text = buildString {
                     append("lat=${"%.6f".format(loc.latitude)} lng=${"%.6f".format(loc.longitude)} accuracy=${loc.accuracy.toInt()}m age=${ageS}s provider=${loc.provider}")
                     if (!fine) append(" (approximate: only coarse location is granted)")
                     address?.let { append("\naddress: $it") }
@@ -381,9 +493,23 @@ class SystemTools @Inject constructor(
                 string("key", "", required = true); string("value", "", required = true)
             }, ShellUse.Required) {
             override suspend fun invoke(args: JsonObject, call: CallContext): ToolResult {
+                val ns = args.reqStr("namespace").takeIf { it in SETTING_NAMESPACES }
+                    ?: throw InvalidArgsException("namespace must be one of: system, secure, global")
+                val key = args.reqStr("key").takeIf { SETTING_KEY.matches(it) }
+                    ?: throw InvalidArgsException("invalid setting key")
                 // An empty value is legitimate (e.g. clearing enabled_accessibility_services, #8).
-                val v = (args.str("value") ?: throw InvalidArgsException("missing 'value'")).replace("'", "")
-                return shell("settings put ${args.reqStr("namespace")} ${args.reqStr("key").filter { it.isLetterOrDigit() || it in "_." }} '$v'", "change setting")
+                val v = args.str("value") ?: throw InvalidArgsException("missing 'value'")
+                fun quote(x: String) = "'${x.replace("'", "'\\''")}'"
+                val before = runCatching { run("settings get $ns $key") }.getOrNull()?.takeIf { it.code == 0 }?.output?.trim()
+                val r = shell("settings put $ns $key ${quote(v)}", "change setting")
+                if (!r.ok) return r
+                val read: suspend () -> String? = { run("settings get $ns $key").takeIf { it.code == 0 }?.output?.trim() }
+                val now = read() ?: v
+                // "null" is how `settings get` says the key was not set: undoing deletes it again.
+                return r.withCard(change(call, name, "$ns.$key", before, now, now, read, {
+                    val back = run(if (before == "null") "settings delete $ns $key" else "settings put $ns $key ${quote(before!!)}")
+                    if (back.code != 0) error(back.output.ifBlank { "exit ${back.code}" })
+                }))
             }
         },
         object : Tool(AdbShell.NAME, ToolGroup.System, Risk.write, false, AdbShell.DESCRIPTION, {

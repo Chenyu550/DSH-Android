@@ -1,6 +1,15 @@
 --- a/@deepseek-ai/dsh-attachment-local/lib/index.js
 +++ b/@deepseek-ai/dsh-attachment-local/lib/index.js
-@@ -388,7 +388,16 @@
+@@ -4,7 +4,7 @@
+ import { dshCachePath, resolveDshHome } from "@deepseek-ai/dsh-home-paths";
+ import { createHash, randomUUID } from "node:crypto";
+ import { constants, createReadStream } from "node:fs";
+-import { chmod, mkdir, open, readFile, rename, rm, unlink, writeFile } from "node:fs/promises";
++import { chmod, mkdir, open, readFile, rename, rm, stat, unlink, writeFile } from "node:fs/promises";
+ import { constants as __dshFsConstants } from "node:fs";
+ import { copyFile as __dshCopyFile, link as __dshNodeLink, lstat as __dshLstat, rename as __dshRename, rm as __dshRm } from "node:fs/promises";
+ import { createLazyRequire } from "@deepseek-ai/dsh-lazy-require";
+@@ -388,14 +388,42 @@
  	/* v8 ignore next -- Windows cannot open directory handles; NTFS metadata journaling owns entry durability there. */
  	if (process.platform === "win32") return;
  	/* v8 ignore start -- Windows cannot exercise directory fsync; POSIX behavior tests enforce this peer. */
@@ -9,12 +18,58 @@
 +	try {
 +		handle = await open(path, constants.O_RDONLY);
 +	} catch (error) {
-+		// DSH-Android: ancestors above the app sandbox (`/data/user/0` is 0771 system:system) cannot
-+		// be opened by the app uid. They are system-owned and already durable, so skip them instead
-+		// of failing every image attachment with EACCES.
-+		if (process.platform === "android" && (error?.code === "EACCES" || error?.code === "EPERM")) return;
++		// DSH-Android (patch 13): a directory this uid may not open is not its to sync.
++		if (error?.code === "EACCES" || error?.code === "EPERM") return;
 +		throw error;
 +	}
  	try {
  		await handle.sync();
++	} catch (error) {
++		// DSH-Android (patch 13): a filesystem without directory fsync (erofs and other read-only
++		// roots answer EINVAL, #99) has nothing to flush; PostgreSQL and SQLite ignore these too.
++		if (!DIRECTORY_SYNC_UNSUPPORTED.has(error?.code)) throw error;
  	} finally {
+ 		await handle.close();
+ 	}
+ 	/* v8 ignore stop */
+ }
++const DIRECTORY_SYNC_UNSUPPORTED = new Set(["EINVAL", "EROFS", "ENOTSUP", "EOPNOTSUPP"]);
++/**
++* DSH-Android (patch 13): the highest ancestor of `home` (itself included) that this uid owns. Only
++* entries this uid may have created can be unsynced; the ones above (the app's directory in
++* `/data/user/0`, `/data`, a read-only `/`) belong to the system, which made them durable, so the
++* durability walk stops here instead of fsyncing up to the filesystem root (#7, #99).
++*/
++async function ownedAncestor(home) {
++	const uid = process.getuid?.();
++	if (uid === void 0) return parse(home).root;
++	let level = home;
++	for (let parent = dirname(level); parent !== level; level = parent, parent = dirname(level)) {
++		const owner = await stat(parent).then((s) => s.uid, () => void 0);
++		if (owner !== uid) break;
++	}
++	return level;
++}
+ /**
+ * Create one private directory tree and persist every ancestor entry up to a
+ * caller-vouched durable boundary. The walk deliberately ignores what mkdir
+@@ -426,13 +454,17 @@
+ }
+ /**
+ * Establish this process's proof that one DSH_HOME entry and every ancestor
+-* below the filesystem root are durable. Mere existence is insufficient: a
++* this uid owns are durable. Mere existence is insufficient: a
+ * concurrent process may have created the directory but not synced its parent.
+ */
+ async function ensureDurableHome(path) {
+ 	const home = resolve(path);
+ 	if (!durableHomes.has(home)) {
+-		await ensureDurableDirectory(home, parse(home).root);
++		await mkdir(home, {
++			recursive: true,
++			mode: 448
++		});
++		await ensureDurableDirectory(home, await ownedAncestor(home));
+ 		durableHomes.add(home);
+ 	}
+ 	return home;

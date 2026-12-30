@@ -1,5 +1,6 @@
 package io.github.jackwener.dsh.feature.trajectory
 
+import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.gestures.detectTapGestures
@@ -76,10 +77,11 @@ private data class RecRow(val rec: TrajRecord, val turn: TrajTurn) : Row_ { over
  * Port of dsh ui-trajectory for the phone: a timeline overview strip (tap to jump), then the
  * ledger grouped by turn — user / context / assistant / tool / subtool / compaction records with
  * duration and tokens. Follows the tail while running; older turns page in on demand. Tapping a
- * record opens the inspector sheet.
+ * record opens the inspector: a sheet, or this pane itself ([inlineDetail], when it stands beside
+ * the conversation).
  */
 @Composable
-fun TrajectoryView(vm: ConversationController) {
+fun TrajectoryView(vm: ConversationController, inlineDetail: Boolean = false) {
     val c = Dsh.colors
     val traj by vm.trajectory.collectAsStateWithLifecycle()
     val live by vm.live.collectAsStateWithLifecycle()
@@ -118,6 +120,13 @@ fun TrajectoryView(vm: ConversationController) {
         vm.focusRecord.value = null
     }
 
+    val detail = inspecting
+    val close = { inspecting = null }
+    BackHandler(inlineDetail && detail != null) { close() }
+    if (inlineDetail && detail != null) {
+        InspectorPane(detail, live.sessionId, remote = live.hostId != null, onClose = close)
+        return
+    }
     Column(Modifier.fillMaxSize()) {
         val calls = t.records.count { it.kind == RecordKind.Tool || it.kind == RecordKind.Subtool }
         Row(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 6.dp), verticalAlignment = Alignment.CenterVertically) {
@@ -149,7 +158,7 @@ fun TrajectoryView(vm: ConversationController) {
             if (t.records.isEmpty()) item { Text(stringResource(R.string.traj_empty), Modifier.padding(24.dp), style = DshType.xs13, color = c.labelTertiary) }
         }
     }
-    inspecting?.let { rec -> Inspector(rec, live.sessionId) { inspecting = null } }
+    if (detail != null) Inspector(detail, live.sessionId, remote = live.hostId != null, onDismiss = close)
 }
 
 fun kindColor(k: RecordKind, c: DshColors): Color = when (k) {

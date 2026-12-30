@@ -130,7 +130,7 @@ fun LocalAdbCard(modifier: Modifier = Modifier) {
                 p != null -> {
                     DButton(stringResource(R.string.adb_pair_cancel), { adb.cancelPairing(); code = ""; pairPort = "" }, variant = BtnVariant.Outline, size = BtnSize.Sm)
                     DButton(stringResource(R.string.shz_dev_options), ::openDevOptions, variant = BtnVariant.Outline, size = BtnSize.Sm)
-                    val port = (pairPort.ifEmpty { p.port?.toString().orEmpty() }).toIntOrNull()
+                    val port = (pairPort.ifEmpty { p.port?.toString().orEmpty() }).toIntOrNull()?.takeIf { it in 1..65535 }
                     DButton(stringResource(R.string.adb_pair), { scope.launch { if (adb.pair(code, port)) { code = ""; pairPort = "" } } },
                         enabled = !p.busy && code.length == 6 && port != null, size = BtnSize.Sm)
                 }
@@ -143,9 +143,11 @@ fun LocalAdbCard(modifier: Modifier = Modifier) {
                     else {
                         if (!manual) DButton(stringResource(R.string.adb_manual_port), { manual = true }, variant = BtnVariant.Outline, size = BtnSize.Sm)
                         DButton(stringResource(R.string.shz_dev_options), ::openDevOptions, variant = BtnVariant.Outline, size = BtnSize.Sm)
+                        val manualPort = connectPort.toIntOrNull()?.takeIf { it in 1..65535 }
+                        val manualPortValid = !manual || connectPort.isEmpty() || manualPort != null
                         DButton(stringResource(R.string.adb_connect), {
-                            scope.launch { if (adb.connect(manualPort = connectPort.toIntOrNull(), userInitiated = true) != null) manual = false }
-                        }, size = BtnSize.Sm)
+                            scope.launch { if (adb.connect(manualPort = if (manual) manualPort else null, userInitiated = true) != null) manual = false }
+                        }, enabled = manualPortValid, size = BtnSize.Sm)
                     }
                 }
             }

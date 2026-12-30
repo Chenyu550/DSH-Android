@@ -186,6 +186,8 @@ errors; a JSON-RPC error means a bad request (missing parameter) or an engine bu
 | `android/ext/market/setIndexes` | `{urls}` → `{indexes}` (stored in extensions-state.json; default `https://cdn.jsdelivr.net/gh/jackwener/DSH-Android@main/plugins/index.json`; a stored former address `…/jackwener/DeepseekHarness-Android@main/…` is rewritten to it at boot and on set) |
 | `android/ext/market/search` | `{url, query?, offset?, limit?, refresh?, category?, sort?}` → dsh plugin-market `search` result (index format 1, entries annotated with install state and per-version compatibility), or `{error}` (`index-unreachable`, `index-invalid`, `unknown`). A GitHub-hosted index (jsDelivr `/gh/…`, raw.githubusercontent.com, github.com `raw`/`blob`) is read from the first of its equivalent sources that answers — cdn / fastly / gcore / testingcf.jsdelivr.net, raw.githubusercontent.com — started 2 s apart (at once after 6 s without headers; earlier ones keep running, the first answer wins; 25 s overall), the last working one first next time (`sourcePreferences` in extensions-state.json; `fetch-sources.js`, js patch 20) |
 | `android/ext/market/entry` | `{url, name}` → `{entry \| null}` or `{error}` as for search |
+| `android/ext/commands` | `{}` → `{commands: {name, description, hint?, plugin}[]}`: third-party bundles' "/" commands (also pushed as `android.ext.commands {commands}` after boot and on every registry change); run through `session/query` (ENGINE-CONTRACT §2.8) |
+| `android/ext/page/list`, `page/open`, `page/close`, `android/ext/action` | plugin panels (#103): pages, frames and actions, ENGINE-CONTRACT §2.9 |
 | `android/ext/skills/list` | `{}` → `{skills: {name, description, source: 'imported'\|'plugin'\|'agents'\|'builtin'\|…, enabled, removable, scripts: string[], path?}[]}` |
 | `android/ext/skills/preview` | `{input}` (absolute .md / .zip / .skill / directory, any URL, GitHub repo / tree / blob / raw link, §5.1) → `{previewId, skills: {name, description, path, files, scripts, valid, problem?, exists}[]}` or `{error}` |
 | `android/ext/skills/import` | `{previewId, names, overwrite?}` → `{imported, skipped: {name, reason: 'invalid'\|'exists'}[]}` |
@@ -214,6 +216,9 @@ and local `.zip`/directories (repacked); local `.tgz`; `git+ssh:`, `git@…` →
 | `android.ext.progress` | `{requestId, phase: 'resolving'\|'installing'\|'checking'\|'applying', registry?, index?, total?}` |
 | `android.ext.changed` | `{}`: refresh the list |
 | `android.ext.notice` | `Notice` (§2), sent once dsh's tree is up; the same notices are in `ExtList.notices` for this boot |
+| `android.ext.commands` | `{commands}` as `android/ext/commands`: after boot and on every command registry change (200 ms debounce) |
+| `android.ext.page` | a frame of an open panel page `{pageId, revision, tree \| error \| gone}` (ENGINE-CONTRACT §2.9) |
+| `android.ext.pages` | `{pages}` as `android/ext/page/list`, when plugins register or drop pages (200 ms debounce) |
 
 ## 5. Error codes
 
@@ -228,7 +233,8 @@ and local `.zip`/directories (repacked); local `.tgz`; `git+ssh:`, `git@…` →
 `index-invalid` (`url`, `reason`; action `retry`), `link-unreachable` (a user-supplied link: `url`, `host`, `tried` as
 for `index-unreachable` with the root cause's code, e.g. `raw.githubusercontent.com（连接超时 UND_ERR_CONNECT_TIMEOUT）`,
 `attempts: {…, code?}[]`; action `retry`), `link-is-page` (`url`, `host`: a web page where a file was expected),
-`link-too-large` (`host`, `maxBytes`), `unknown`. Unknown codes: show `message`.
+`link-too-large` (`host`, `maxBytes`), panels (§9): `panel-unknown-page`, `panel-unknown-node`, `panel-rate-limited`,
+`panel-refused` (`message` = the plugin's own text), `panel-failed` (`name`, `reason`), `unknown`. Unknown codes: show `message`.
 
 ### 5.1 User-supplied links
 
@@ -256,7 +262,7 @@ extension network requests of its own.
   `Config` → schema form; no `Config` but a patch config → form inferred from the value + whole-config JSON), and
   rows with a browser half are reported (`client`) so the app marks the UI as web-only rather than showing a
   "running" plugin with nothing to open. Not a WebView: it would mean shipping dsh's web app (60+ client packages,
-  webserver, api-gateway) for plugin pages alone.
+  webserver, api-gateway) for plugin pages alone. A plugin that wants a phone face declares native panel pages (§9).
 
 ## 7. DS-Bot
 
@@ -271,3 +277,86 @@ which only its web client opens. Not worth a web stack on the phone.
 exec of `libdshnode.so` from `:engine` (SELinux), `AT_SECURE` in the child, pnpm peak RSS (< 250 MB target),
 `.pnpmfile.cjs` + `packageImportMethod: copy` on app storage, stdio MCP children under the phantom-process limit, real
 npmmirror installs from mainland networks.
+
+## 9. Native panels (for plugin authors, #103)
+
+A plugin can give the phone a face of its own: pages it declares at run time and renders as a tree of the app's
+controls (column, row, card, text, Markdown, image, list item, switch, input, choice, button, progress). The app draws
+them in its own style; the plugin keeps all state and gets the user's input as actions. Wire protocol, node fields and
+limits: [ENGINE-CONTRACT §2.9](ENGINE-CONTRACT.md#29-plugin-panels--androidpanel-and-androidextpage-103). Meant for
+status, switches, lists and summaries; a plugin's charts, graphs, diffs and wizards stay in its web UI.
+
+- **Optional, no fork.** Only DSH-Android provides the `androidPanel` service. Declare pages inside
+  `ctx.inject(['androidPanel'], ctx => …)`: that child plugin starts only where the service exists, so the same package
+  runs unchanged on desktop / web dsh (cordis 4 has no `optional` inject; `inject: ['androidPanel']` on the plugin itself
+  would keep it from loading elsewhere).
+- **`ctx.androidPanel.page({ id, title, icon?, entry?, render, action? })`** → handle (`refresh()`, `dispose()`; the
+  handle is also a disposer).
+  - `id`: `[A-Za-z0-9][A-Za-z0-9_-]{0,63}`, unique within the plugin; the app sees `<package>.<id>`.
+  - `title`: a string or `{en, zh, …}`. `icon`: one of `plugin`, `memory`, `database`, `data`, `chart`, `gauge`,
+    `usage`, `list`, `checklist`, `tasks`, `settings`, `search`, `globe`, `clock`, `schedule`, `folder`, `code`, `skill`,
+    `user`, `users`, `shield`, `doc`, `branch`, `sparkle`, `context`, `compact`, `link`, `bell` (others: the plugin icon).
+  - `entry`: `'plugin-detail'` (default: a row on the plugin's page in 设置 → 扩展), `'sidebar'` (also in the
+    conversation drawer) or `'none'` (a sub-page, reached through a `ListItem`'s `page`).
+  - `render({ pageId, locale })` → the tree (sync or async, ≤ 5 s). Called when the app opens the page, after
+    `refresh()` and after each action — only while the page is open. `locale` is the app's language (`zh-CN`, `en-US`, …).
+  - `action({ pageId, nodeId, event, value })` (≤ 30 s): change your state; return nothing, or `{ error: 'text' }` to
+    refuse with a message the user sees. A throw shows "<plugin>'s panel failed: <first line>". The page is re-rendered
+    after every action; call `refresh()` when your state changes on its own (a timer, a background job).
+- The page lives as long as the ctx that declared it: stopping, reloading (a config edit) or removing the plugin removes
+  it, and an open page shows "panel unavailable" until the plugin declares it again. Actions only ever reach the page
+  that rendered the node.
+- Rules: whole trees (≤ 512 nodes, depth 16, 8192 characters per text); enum styles only; no colours, sizes or scripts;
+  `Input.secret` values are write-only (the app never shows them back); a `ListItem` may open your own pages only;
+  ≤ 4 frames/s (extra refreshes merge), ≤ 16 actions/s.
+
+Complete example — a memory plugin's summary page with a sub-page:
+
+```js
+// index.js of a dsh bundle (cordis.patch.yml inserts this row)
+export const name = 'dsh-mnemon-panel'
+
+export function apply(ctx) {
+  const state = { auto: true, apiKey: '', scope: 'project', docs: ['Active: roadmap.md', 'Archived: 2025-notes.md'] }
+
+  ctx.inject(['androidPanel'], ctx => {
+    const status = ctx.androidPanel.page({
+      id: 'status', title: { en: 'Memory', zh: '记忆系统' }, icon: 'memory', entry: 'sidebar',
+      render: ({ locale }) => {
+        const zh = locale.startsWith('zh')
+        return { type: 'Column', children: [
+          { type: 'Text', text: zh ? '记忆系统' : 'Memory', style: 'title' },
+          { type: 'Card', title: zh ? '引擎' : 'Engine', children: [
+            { type: 'Text', text: 'v0.5.2 · healthy', style: 'caption' },
+            { type: 'Switch', id: 'auto', title: zh ? '自动记忆' : 'Remember automatically', checked: state.auto, onChange: 'auto' },
+            { type: 'Choice', id: 'scope', title: zh ? '范围' : 'Scope', options: [
+              { value: 'project', label: zh ? '项目' : 'Project' }, { value: 'global', label: zh ? '全局' : 'Global' },
+            ], selected: state.scope, onChange: 'scope' },
+            { type: 'Input', id: 'key', title: 'Embedding API key', secret: true, value: state.apiKey, onChange: 'key' },
+          ] },
+          { type: 'Card', title: zh ? '浏览' : 'Browse', children: [
+            { type: 'ListItem', title: zh ? '项目文档' : 'Project docs', subtitle: `${state.docs.length}`, page: 'docs' },
+          ] },
+          { type: 'Row', children: [
+            { type: 'Button', id: 'reindex', text: zh ? '重建索引' : 'Rebuild index', variant: 'secondary', onClick: 'reindex' },
+          ] },
+        ] }
+      },
+      action: async ({ event, value }) => {
+        if (event === 'auto') state.auto = value === true
+        if (event === 'scope') state.scope = value
+        if (event === 'key') state.apiKey = String(value ?? '')
+        if (event === 'reindex') {
+          if (state.apiKey === '') return { error: 'Set the embedding API key first.' }
+          setTimeout(() => { state.docs.push('Active: index rebuilt'); status.refresh() }, 2000)
+        }
+      },
+    })
+
+    ctx.androidPanel.page({
+      id: 'docs', title: { en: 'Project docs', zh: '项目文档' }, entry: 'none',
+      render: () => ({ type: 'Column', children: state.docs.map(d => ({ type: 'ListItem', title: d })) }),
+    })
+  })
+}
+```

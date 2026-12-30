@@ -10,6 +10,7 @@ import androidx.lifecycle.lifecycleScope
 import io.github.jackwener.dsh.MainActivity
 import io.github.jackwener.dsh.R
 import io.github.jackwener.dsh.core.platform.ActivityStarts
+import io.github.jackwener.dsh.service.DshAccessibilityService
 import kotlinx.coroutines.launch
 
 /**
@@ -27,9 +28,12 @@ class ShortcutActivity : Activity() {
         val app = applicationContext
         val action = intent?.action
         when (action) {
-            ACTION_NEW -> ActivityStarts.start(app, Intent(app, MainActivity::class.java).putExtra(MainActivity.EXTRA_NEW_SESSION, true))
-            ACTION_VOICE -> ActivityStarts.start(app, Intent(app, QuickActivity::class.java).putExtra(QuickActivity.EXTRA_VOICE, true))
-            ACTION_SCREEN -> ProcessLifecycleOwner.get().lifecycleScope.launch {
+            ACTION_NEW -> startDirect(Intent(this, MainActivity::class.java).putExtra(MainActivity.EXTRA_NEW_SESSION, true))
+            ACTION_VOICE -> startDirect(Intent(this, QuickActivity::class.java).putExtra(QuickActivity.EXTRA_VOICE, true))
+            ACTION_SCREEN -> if (DshAccessibilityService.instance == null) {
+                Toast.makeText(app, R.string.ball_screen_needs_a11y, Toast.LENGTH_SHORT).show()
+                startDirect(Intent(this, QuickActivity::class.java))
+            } else ProcessLifecycleOwner.get().lifecycleScope.launch {
                 if (ScreenContext.captureScreen()) ActivityStarts.start(app, Intent(app, QuickActivity::class.java).putExtra(QuickActivity.EXTRA_SCREEN, true))
                 else {
                     Toast.makeText(app, R.string.ball_screen_needs_a11y, Toast.LENGTH_SHORT).show()
@@ -41,6 +45,11 @@ class ShortcutActivity : Activity() {
         SHORTCUT_IDS[action]?.let { id -> runCatching { getSystemService(ShortcutManager::class.java)?.reportShortcutUsed(id) } }
         // Theme.NoDisplay: finish before onResume.
         finish()
+    }
+
+    private fun startDirect(target: Intent) {
+        val i = Intent(target).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        runCatching { startActivity(i) }.onFailure { ActivityStarts.start(applicationContext, i) }
     }
 
     companion object {

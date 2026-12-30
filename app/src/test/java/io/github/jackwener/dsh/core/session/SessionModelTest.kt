@@ -4,6 +4,7 @@ import io.github.jackwener.dsh.core.data.Effort
 import io.github.jackwener.dsh.core.data.SessionEntity
 import io.github.jackwener.dsh.core.data.Settings
 import io.github.jackwener.dsh.core.engine.EngineRoute
+import io.github.jackwener.dsh.core.provider.EngineCatalog
 import io.github.jackwener.dsh.core.provider.ModelReasoning
 import io.github.jackwener.dsh.core.provider.ProviderConfig
 import io.github.jackwener.dsh.core.provider.ReasoningLevel
@@ -20,6 +21,15 @@ class SessionModelTest {
     private val catalog = mapOf(
         "kimi/kimi-k3" to ModelReasoning(listOf(ReasoningLevel("low", "Low"), ReasoningLevel("high", "High"), ReasoningLevel("max", "Max")), "max"),
     )
+    /** A route a plugin registered in the engine (no app-side provider entry): the OpenCode bridge's lane. */
+    private val bridge = EngineCatalog(listOf(
+        EngineCatalog.EngineProvider("opencode", "OpenCode Zen", listOf(
+            EngineCatalog.EngineModel("gpt-5.1-codex", "GPT-5.1 Codex"),
+            EngineCatalog.EngineModel("big-pickle"),
+        )),
+    ))
+    private val bridgeModel = SessionModel("opencode", "gpt-5.1-codex", null)
+
     /** Default: DeepSeek flash on Low; Kimi K3 remembers Max (#46). */
     private val st = Settings(provider = "", model = "deepseek-flash", effort = Effort.Low, providers = listOf(kimi),
         reasoningChoices = mapOf("kimi/kimi-k3" to "max"), reasoningCatalog = catalog)
@@ -92,6 +102,59 @@ class SessionModelTest {
         assertEquals(EngineRoute("kimi", "kimi-k3", ""), SessionModels.route(SessionModel("kimi", "kimi-k3", "xhigh"), st, catalog, "deepseek-official"))
         // Levels not known yet: none sent.
         assertEquals("", SessionModels.route(SessionModel("kimi", "kimi-k2.6", "high"), st, catalog, "deepseek-official").effort)
+    }
+
+    @Test fun anEngineListedModelIsAvailableAndKeepsItsRoute() {
+        assertTrue(SessionModels.available(bridgeModel, st, bridge))
+        val r = SessionModels.resolve(bridgeModel, st, bridge)
+        assertEquals(bridgeModel, r.selection); assertFalse(r.fellBack); assertFalse(r.followsDefault)
+        assertFalse(r.choice.isDeepSeek); assertNull(r.choice.provider)
+        assertEquals("opencode", r.choice.engine?.id)
+        // What `android/session/model` gets: the engine's provider id and the model id, no level (the app knows none).
+        assertEquals("opencode", r.choice.routeProvider)
+        assertEquals(EngineRoute("opencode", "gpt-5.1-codex", ""), SessionModels.route(bridgeModel, st, catalog, "deepseek-official"))
+        // Picking it in the composer keeps the provider id: no app-side provider entry is involved.
+        assertEquals(bridgeModel, SessionModels.pick(SessionModel("", "deepseek-flash", "max"), "opencode", "gpt-5.1-codex", st))
+        // The name the composer shows is the engine's.
+        assertEquals("GPT-5.1 Codex", r.choice.label)
+    }
+
+    @Test fun anEmptyCatalogNeverMarksASavedModelGone() {
+        // The engine answered "no providers" (its directory is not filled in): unknown, not gone.
+        assertTrue(SessionModels.available(bridgeModel, st, EngineCatalog.Empty))
+        val r = SessionModels.resolve(bridgeModel, st, EngineCatalog.Empty)
+        assertFalse(r.fellBack); assertEquals(bridgeModel, r.selection)
+        // The route stays the plugin's: an unanswered directory must not relabel it as DeepSeek.
+        assertFalse(r.choice.isDeepSeek); assertNull(r.choice.provider)
+        assertEquals("opencode", r.choice.routeProvider)
+        assertEquals("gpt-5.1-codex", r.choice.label)
+        assertEquals(EngineRoute("opencode", "gpt-5.1-codex", ""), SessionModels.route(r.selection, st, catalog, "deepseek-official"))
+        // A caller with no directory at all decides from the app's settings alone (the pre-directory rule):
+        // the app has no such provider entry, so the route is gone there.
+        assertFalse(SessionModels.available(bridgeModel, st))
+        // A route that cannot list its models is unknown too.
+        val quiet = EngineCatalog(listOf(EngineCatalog.EngineProvider("opencode", "OpenCode Zen")))
+        assertFalse(SessionModels.resolve(bridgeModel, st, quiet).fellBack)
+        // The stored copy (`Settings.engineCatalog`) is what keeps it available across a restart.
+        assertFalse(SessionModels.resolve(bridgeModel, st.copy(engineCatalog = bridge), EngineCatalog.Empty).fellBack)
+    }
+
+    @Test fun aDirectoryWithoutTheRouteFallsBackToTheDefault() {
+        for (gone in listOf(
+            EngineCatalog(listOf(EngineCatalog.EngineProvider("kimi", "Kimi", listOf(EngineCatalog.EngineModel("kimi-k3"))))),   // plugin gone
+            EngineCatalog(listOf(EngineCatalog.EngineProvider("opencode", "OpenCode Zen", listOf(EngineCatalog.EngineModel("big-pickle"))))), // model dropped
+        )) {
+            assertFalse(SessionModels.available(bridgeModel, st, gone))
+            val r = SessionModels.resolve(bridgeModel, st, gone)
+            assertTrue(r.fellBack); assertFalse(r.followsDefault)
+            assertEquals(SessionModels.default(st), r.selection); assertTrue(r.choice.isDeepSeek)
+        }
+        // The app's own providers and DeepSeek are unaffected by the directory.
+        assertTrue(SessionModels.available(SessionModel("kimi", "kimi-k3", null), st, bridge))
+        assertTrue(SessionModels.resolve(null, st, bridge).choice.isDeepSeek)
+        // A plugin route as the settings default is a third-party default, not DeepSeek.
+        val dflt = st.copy(provider = "opencode", model = "gpt-5.1-codex", engineCatalog = bridge)
+        assertEquals(SessionModel("opencode", "gpt-5.1-codex", null), SessionModels.default(dflt))
     }
 
     @Test fun rowsCarryTheModel() {

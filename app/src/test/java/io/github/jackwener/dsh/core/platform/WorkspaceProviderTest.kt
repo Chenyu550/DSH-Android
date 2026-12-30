@@ -44,14 +44,29 @@ class WorkspaceProviderTest {
         assertNull(Workspace.fileOf(home, "home/../dsh-home"))
         assertNull(Workspace.fileOf(home, "other/x"))
         assertNull(Workspace.fileOf(home, "homework"))
+        assertNull(Workspace.fileOf(home, "home/"))
+        assertNull(Workspace.fileOf(home, "home/."))
+        assertNull(Workspace.fileOf(home, "home//a"))
+        assertNull(Workspace.fileOf(home, "home/a/"))
         assertEquals("home", Workspace.docIdOf(home, home))
         assertEquals("home/a/b.txt", Workspace.docIdOf(home, File(home, "a/b.txt")))
         assertNull(Workspace.docIdOf(home, home.parentFile!!))
         // A symlink inside home that leads out of it resolves to nothing.
         val outside = Files.createTempDirectory("outside").toFile()
+        val secret = File(outside, "secret.txt").apply { writeText("keep") }
         Files.createSymbolicLink(File(home, "escape").toPath(), outside.toPath())
         assertNull(Workspace.fileOf(home, "home/escape"))
         assertFalse("not listed either", "escape" in names("home"))
+        assertFalse("isChildDocument must not cross symlinks", provider.isChildDocument("home", "home/escape"))
+        // Copying or deleting a directory containing an external symlink must never read or delete outside home.
+        val box = File(home, "box").apply { mkdirs() }
+        Files.createSymbolicLink(File(box, "link_out").toPath(), outside.toPath())
+        val copiedBox = provider.copyDocument("home/box", "home")
+        assertFalse("copy must not materialize external symlink target", File(home, copiedBox.removePrefix("home/") + "/link_out/secret.txt").exists())
+        provider.deleteDocument("home/box")
+        assertFalse(box.exists())
+        assertTrue("delete must unlink symlink without deleting outside target", secret.exists() && secret.readText() == "keep")
+        outside.deleteRecursively()
     }
 
     @Test fun displayPaths() {
