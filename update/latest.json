@@ -1,21 +1,21 @@
 {
   "format": 1,
   "packageName": "io.github.jackwener.dsh",
-  "versionCode": 29,
-  "versionName": "0.3.11",
+  "versionCode": 30,
+  "versionName": "0.3.12",
   "minSdk": 29,
   "apk": {
-    "name": "DSH-Android-v0.3.11-arm64.apk",
-    "size": 101079945,
-    "sha256": "3b0e0b085ecba828899734c3562da7435e4966c98603fc5cf26e633991d376e5",
+    "name": "DSH-Android-v0.3.12-arm64.apk",
+    "size": 112355070,
+    "sha256": "7514dac96bf22c562337db6318e73dfb5655b64d205257afda369744c60f607d",
     "urls": [
-      "https://github.com/jackwener/DSH-Android/releases/download/v0.3.11/DSH-Android-v0.3.11-arm64.apk"
+      "https://github.com/jackwener/DSH-Android/releases/download/v0.3.12/DSH-Android-v0.3.12-arm64.apk"
     ]
   },
   "signerSha256": "2b37a375ead19476e5d0d9e38920032ea9822e880dcc7540a14e5ab6ac1f4f69",
   "notes": {
-    "zh": "- **Android 12 等系统上也能用后台屏**（#60）：有些系统（如 Android 12、部分 EMUI）不允许普通应用创建“受信任”的后台屏，之前会直接失败。现在会自动改用兼容模式的后台屏，能打开 App、点击和输入；限制是键盘可能弹在你的屏幕上、熄屏时后台屏也会暂停。诊断信息会写明是兼容模式\n- **支持 OpenAI Responses 协议**（#59）：OpenAI、Ollama、LM Studio 和自定义服务商可以在“接口协议”里选 Responses\n- **“测试”和“保存”分开**（#59）：服务商编辑页不再强制先测试才能保存\n- **模型列表可以搜索**（#58）：模型多于 8 个时顶部出现搜索框\n- **待办列表**（#58）：本轮全部完成后收成一行，之前轮次已完成的不再显示\n- **缓存命中率**（#58）：每条回复的用量、轨迹和 设置 → 用量 里显示缓存命中率\n- **运行状态更具体**：工具执行时，状态栏显示正在做什么（如“正在读取屏幕”）\n- 这版没有在真机上测试过\n- 仅支持 arm64-v8a，Android 10 及以上；正式签名，可直接覆盖安装，也可以在 设置 → 关于 里直接更新",
-    "en": "- **Agent screen on Android 12 and similar systems** (#60): where the system doesn't allow a \"trusted\" agent screen (Android 12, some EMUI), the app now falls back to a compatibility-mode agent screen that can open apps, tap and type. Limits: the keyboard may appear on your screen, and the agent screen pauses when your screen is off. Diagnostics say when compatibility mode is used\n- **OpenAI Responses protocol** (#59): OpenAI, Ollama, LM Studio and custom providers can choose Responses under \"API protocol\"\n- **Separate Test and Save** (#59): saving a provider no longer requires a test\n- **Model search** (#58): a search field appears when a list has more than 8 models\n- **Todo list** (#58): collapses to one line when everything is done this turn; finished lists from earlier turns are hidden\n- **Cache hit rate** (#58): shown with token usage under replies, in the trajectory and in Settings → Usage\n- **More specific running status**: while a tool runs, the status says what it is doing\n- Not yet tested on a real device"
+    "zh": "- **修复设置损坏导致的启动闪退**。如果旧版打不开，请直接覆盖安装，**不要卸载或清除应用数据**。恢复过程只重建损坏的配置文件，不清除对话数据库、会话文件或密钥。\n- 设置损坏时，默认权限改为「仅可查看」，所有设备工具组关闭。请先重新配置通知屏蔽名单，再按需启用通知和其他工具，并检查自定义服务商。若仅远程主机配置损坏，应用会切回本机工作区，需要重新添加远程主机。\n- **远程模式和大屏布局**。可通过 SSH 连接电脑上的 dsh，在侧边栏切换本机和远程工作区。折叠屏和大屏支持多栏布局，折叠或展开时保留阅读位置。\n- **对话和工具**。支持从消息编辑、重试或分叉，展示图片、数学公式和工具结果卡片。新增插件原生面板与斜杠命令、自动标题、单会话用量与费用估算。\n- **引擎升级至 dsh 0.2.2-rc.5**，改进附件处理、插件模型选择和兼容模式。新增无线调试 ADB 通道和 Termux 支持，改进只读权限检查。\n- 适用于 Android 10 及以上的 arm64-v8a 设备。已通过配置损坏恢复和数据库迁移测试，尚未在真机上验证覆盖升级。",
+    "en": "- **Fixed a startup crash loop caused by corrupt preferences.** If the old version cannot launch, install this APK over it. **Do not uninstall or clear app data.** Recovery replaces only the damaged configuration file and leaves the conversation database, session files, and stored keys untouched.\n- After settings recovery, the default permission is Read-only and all device tool groups are off. Restore your notification blocklist before enabling notifications again, review custom providers, and enable tools as needed. If only the remote host file was corrupt, the app switches to the phone workspace and you will need to add your hosts again.\n- **Remote mode and large screens.** Connect to dsh on a computer via SSH and switch workspaces from the sidebar. Multi-column layouts keep your reading position when you fold or unfold the device.\n- **Chat and tools.** Edit, retry, or fork from a message. View inline images, math, and native tool result cards. This release adds native plugin panels, slash commands, automatic chat titles, and per-session usage and cost estimates.\n- **Updated the engine to dsh 0.2.2-rc.5.** Improved attachment handling, plugin model selection, compatibility mode, and read-only permission checks. Added wireless ADB and Termux support.\n- Requires Android 10 or later on arm64-v8a. Settings recovery and database migration tests passed. In-place upgrades on physical devices have not yet been verified."
   },
-  "publishedAt": "2026-11-06T01:20:39Z"
+  "publishedAt": "2026-12-30T21:35:20Z"
 }

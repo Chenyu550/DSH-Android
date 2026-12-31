@@ -32,7 +32,9 @@ import io.github.jackwener.dsh.core.session.SessionStore
 import android.os.Build
 import android.os.SystemClock
 import androidx.core.app.NotificationManagerCompat
+import io.github.jackwener.dsh.core.data.Settings
 import io.github.jackwener.dsh.core.data.SettingsRepository
+import io.github.jackwener.dsh.core.model.ToolGroup
 import io.github.jackwener.dsh.service.DshAccessibilityService
 import kotlinx.coroutines.CoroutineExceptionHandler
 import kotlinx.coroutines.CoroutineScope
@@ -164,12 +166,16 @@ class TriggerHub @Inject constructor(
                 }
             }
         }
-        cache.filter { (e, s) -> runCatching { matches(e.id, s.trigger, event) && s.conditions.all(::holds) }
+        val notifSettings = if (event is DeviceEvent.Notification &&
+            cache.any { (it.second.trigger as? Trigger.Notification)?.let { t -> t.packageName == null && t.keyword != null } == true }) {
+            runCatching { settings.current() }.onFailure { Log.w(TAG, "cannot read settings for notification trigger", it) }.getOrNull()
+        } else null
+        cache.filter { (e, s) -> runCatching { matches(e.id, s.trigger, event, notifSettings) && s.conditions.all(::holds) }
             .onFailure { Log.w(TAG, "rule ${e.id}: cannot evaluate", it) }.getOrDefault(false) }
             .forEach { (e, s) -> scope.launch { fire(e, s, event) } }
     }
 
-    private fun matches(id: Long, t: Trigger, ev: DeviceEvent): Boolean = when (t) {
+    private fun matches(id: Long, t: Trigger, ev: DeviceEvent, notifSettings: Settings? = null): Boolean = when (t) {
         is Trigger.Time -> ev is DeviceEvent.Time && ev.ruleId == id
         is Trigger.Geofence -> ev is DeviceEvent.Geofence && ev.ruleId == id && ev.entering == t.enter
         is Trigger.Wifi -> ev is DeviceEvent.Wifi && ev.connected == t.connected && (t.ssid == null || t.ssid.equals(ev.ssid, true))
@@ -180,8 +186,7 @@ class TriggerHub @Inject constructor(
         is Trigger.BatteryLow -> ev is DeviceEvent.Battery && !ev.charging && ev.previous != null && ev.previous > t.percent && ev.percent <= t.percent
         is Trigger.Headset -> ev is DeviceEvent.Headset && ev.plugged == t.plugged
         is Trigger.Screen -> ev is DeviceEvent.Screen && ev.event == t.event
-        is Trigger.Notification -> ev is DeviceEvent.Notification && (t.packageName == null || t.packageName == ev.packageName) &&
-            (t.keyword == null || "${ev.title} ${ev.text}".contains(t.keyword, true))
+        is Trigger.Notification -> ev is DeviceEvent.Notification && matchesNotificationTrigger(t, ev, notifSettings)
         is Trigger.AppOpened -> ev is DeviceEvent.AppOpened && ev.packageName == t.packageName
     }
 
@@ -270,13 +275,7 @@ class TriggerHub @Inject constructor(
     }
 
     private suspend fun describe(s: RuleSpec, e: DeviceEvent) = when (e) {
-        is DeviceEvent.Notification -> {
-            // A rule bound to one app is the user's consent for that app; an "any app" rule only passes
-            // the text of apps the user has not blocked (Settings → Notifications).
-            val readable = (s.trigger as? Trigger.Notification)?.packageName != null || e.packageName !in settings.current().notificationBlocked
-            if (readable) "notification from ${e.packageName}: ${e.title} — ${e.text.take(500)}"
-            else "notification from ${e.packageName} (content hidden: the user blocked reading this app's notifications)"
-        }
+        is DeviceEvent.Notification -> describeNotificationEvent(s.trigger, e, settings.current())
         is DeviceEvent.Wifi -> "Wi-Fi ${if (e.connected) "connected" else "disconnected"}${e.ssid?.let { " ($it)" } ?: ""}"
         is DeviceEvent.Battery -> "battery at ${e.percent}%"
         else -> e.toString()
@@ -386,3 +385,29 @@ class TriggerHub @Inject constructor(
 
 /** Exact alarms need no grant before Android 12, where `canScheduleExactAlarms()` does not exist (#8). */
 fun AlarmManager.canExact(): Boolean = android.os.Build.VERSION.SDK_INT < 31 || canScheduleExactAlarms()
+
+/**
+ * Whether [trigger] may inspect or pass the text of a notification from [packageName]: a rule
+ * bound to one app is the user's consent for that app; an "any app" rule requires both the
+ * Notifications capability group to be enabled and the app not to be in [Settings.notificationBlocked]
+ * (so recovering a corrupt settings file never silently exposes previously blocked apps).
+ */
+internal fun canReadNotificationContent(trigger: Trigger, packageName: String, settings: Settings): Boolean =
+    (trigger as? Trigger.Notification)?.packageName != null ||
+        (ToolGroup.Notifications in settings.enabledGroups && packageName !in settings.notificationBlocked)
+
+internal fun matchesNotificationTrigger(trigger: Trigger.Notification, event: DeviceEvent.Notification, settings: Settings?): Boolean {
+    if (trigger.packageName != null && trigger.packageName != event.packageName) return false
+    val keyword = trigger.keyword ?: return true
+    val canInspect = trigger.packageName != null || (settings != null && canReadNotificationContent(trigger, event.packageName, settings))
+    return canInspect && "${event.title} ${event.text}".contains(keyword, true)
+}
+
+internal fun describeNotificationEvent(trigger: Trigger, e: DeviceEvent.Notification, settings: Settings): String = when {
+    canReadNotificationContent(trigger, e.packageName, settings) ->
+        "notification from ${e.packageName}: ${e.title} — ${e.text.take(500)}"
+    ToolGroup.Notifications !in settings.enabledGroups ->
+        "notification from ${e.packageName} (content hidden: the 'notifications' capability is turned off in DSH settings)"
+    else ->
+        "notification from ${e.packageName} (content hidden: the user blocked reading this app's notifications)"
+}

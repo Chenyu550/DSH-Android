@@ -1,16 +1,21 @@
 package io.github.jackwener.dsh.core.data
 
-import io.github.jackwener.dsh.core.engine.EngineRuntimeEnv
 import android.content.Context
+import android.util.Log
+import androidx.datastore.core.DataStore
+import androidx.datastore.core.handlers.ReplaceFileCorruptionHandler
+import androidx.datastore.preferences.core.PreferenceDataStoreFactory
 import androidx.datastore.preferences.core.Preferences
 import androidx.datastore.preferences.core.booleanPreferencesKey
 import androidx.datastore.preferences.core.edit
 import androidx.datastore.preferences.core.intPreferencesKey
 import androidx.datastore.preferences.core.longPreferencesKey
+import androidx.datastore.preferences.core.preferencesOf
 import androidx.datastore.preferences.core.stringPreferencesKey
 import androidx.datastore.preferences.core.stringSetPreferencesKey
 import androidx.datastore.preferences.preferencesDataStore
 import dagger.hilt.android.qualifiers.ApplicationContext
+import io.github.jackwener.dsh.core.engine.EngineRuntimeEnv
 import io.github.jackwener.dsh.core.extensions.McpServer
 import io.github.jackwener.dsh.core.extensions.RegistryMode
 import io.github.jackwener.dsh.core.model.PermissionPreset
@@ -24,17 +29,17 @@ import io.github.jackwener.dsh.core.provider.ModelReasoning
 import io.github.jackwener.dsh.core.provider.ReasoningLevels
 import io.github.jackwener.dsh.core.provider.ProviderConfig
 import io.github.jackwener.dsh.core.provider.resolveChoice
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.map
 import kotlinx.serialization.builtins.ListSerializer
 import kotlinx.serialization.builtins.MapSerializer
 import kotlinx.serialization.builtins.serializer
 import kotlinx.serialization.json.Json
-import kotlinx.coroutines.flow.Flow
-import kotlinx.coroutines.flow.first
-import kotlinx.coroutines.flow.map
+import java.io.File
 import javax.inject.Inject
 import javax.inject.Singleton
-
-private val Context.store by preferencesDataStore("settings")
 
 enum class ThemeMode { System, Light, Dark }
 
@@ -162,7 +167,39 @@ private val catalogMap = MapSerializer(String.serializer(), ModelReasoning.seria
 private val priceMap = MapSerializer(String.serializer(), ModelPrice.serializer())
 
 @Singleton
-class SettingsRepository @Inject constructor(@ApplicationContext private val context: Context) {
+class SettingsRepository internal constructor(private val store: DataStore<Preferences>) {
+    @Inject constructor(@ApplicationContext context: Context) : this(context.store)
+
+    internal companion object {
+        private const val TAG = "SettingsRepository"
+
+        /**
+         * Only invoked by DataStore on [androidx.datastore.core.CorruptionException] (never on a
+         * fresh install or ordinary I/O error). Blank preferences would default to
+         * [PermissionPreset.Full] and every [ToolGroup] enabled, so recovery fails closed instead
+         * of silently widening access.
+         */
+        internal fun corruptionHandler() = ReplaceFileCorruptionHandler { ex ->
+            runCatching { Log.w(TAG, "corrupt settings store; replacing with restricted defaults", ex) }
+            preferencesOf(
+                K.preset to PermissionPreset.ReadOnly.id,
+                K.disabledGroups to ToolGroup.entries.map { it.id }.toSet(),
+            )
+        }
+
+        internal fun createStore(scope: CoroutineScope, produceFile: () -> File): DataStore<Preferences> =
+            PreferenceDataStoreFactory.create(
+                corruptionHandler = corruptionHandler(),
+                scope = scope,
+                produceFile = produceFile,
+            )
+
+        private val Context.store by preferencesDataStore(
+            name = "settings",
+            corruptionHandler = corruptionHandler(),
+        )
+    }
+
     private object K {
         val provider = stringPreferencesKey("provider")
         val providers = stringPreferencesKey("providers_json")
@@ -206,7 +243,7 @@ class SettingsRepository @Inject constructor(@ApplicationContext private val con
         val deepseekPrices = stringPreferencesKey("deepseek_prices_json")
     }
 
-    val settings: Flow<Settings> = context.store.data.map { it.toSettings() }
+    val settings: Flow<Settings> = store.data.map { it.toSettings() }
 
     suspend fun current(): Settings = settings.first()
 
@@ -253,18 +290,18 @@ class SettingsRepository @Inject constructor(@ApplicationContext private val con
     )
 
     /** [provider] "" = DeepSeek. */
-    suspend fun setModel(provider: String, model: String) = context.store.edit { it[K.provider] = provider; it[K.model] = model }
-    suspend fun saveProvider(p: ProviderConfig) = context.store.edit {
+    suspend fun setModel(provider: String, model: String) = store.edit { it[K.provider] = provider; it[K.model] = model }
+    suspend fun saveProvider(p: ProviderConfig) = store.edit {
         val cur = it[K.providers]?.let { s -> runCatching { json.decodeFromString(providerList, s) }.getOrNull() } ?: emptyList()
         val next = if (cur.any { c -> c.id == p.id }) cur.map { c -> if (c.id == p.id) p else c } else cur + p
         it[K.providers] = json.encodeToString(providerList, next)
     }
     /** Read-modify-write of one stored provider (no-op when it is gone), e.g. recording a test result. */
-    suspend fun updateProvider(id: String, transform: (ProviderConfig) -> ProviderConfig) = context.store.edit {
+    suspend fun updateProvider(id: String, transform: (ProviderConfig) -> ProviderConfig) = store.edit {
         val cur = it[K.providers]?.let { s -> runCatching { json.decodeFromString(providerList, s) }.getOrNull() } ?: return@edit
         it[K.providers] = json.encodeToString(providerList, cur.map { c -> if (c.id == id) transform(c) else c })
     }
-    suspend fun deleteProvider(id: String) = context.store.edit {
+    suspend fun deleteProvider(id: String) = store.edit {
         val cur = it[K.providers]?.let { s -> runCatching { json.decodeFromString(providerList, s) }.getOrNull() } ?: emptyList()
         it[K.providers] = json.encodeToString(providerList, cur.filter { c -> c.id != id })
         if (it[K.provider] == id) { it[K.provider] = ""; it[K.model] = Settings.DEFAULT_MODEL }
@@ -278,78 +315,78 @@ class SettingsRepository @Inject constructor(@ApplicationContext private val con
     /** Adds or replaces a user mode (built-in ids are refused: built-ins are duplicated, not edited). */
     suspend fun saveMode(m: SessionMode) {
         require(SessionModes.builtIns.none { it.id == m.id }) { "built-in mode ${m.id} cannot be edited" }
-        context.store.edit {
+        store.edit {
             val cur = decodeModes(it[K.modes])
             val mode = m.copy(builtIn = false, toolsVersion = SessionModes.TOOLS_VERSION)
             val next = if (cur.any { c -> c.id == m.id }) cur.map { c -> if (c.id == m.id) mode else c } else cur + mode
             it[K.modes] = json.encodeToString(modeList, next)
         }
     }
-    suspend fun deleteMode(id: String) = context.store.edit {
+    suspend fun deleteMode(id: String) = store.edit {
         it[K.modes] = json.encodeToString(modeList, decodeModes(it[K.modes]).filter { c -> c.id != id })
     }
-    suspend fun setEffort(effort: Effort) = context.store.edit { it[K.effort] = effort.id }
+    suspend fun setEffort(effort: Effort) = store.edit { it[K.effort] = effort.id }
     /** 推理强度 of one third-party model; [level] null = the model's default. */
-    suspend fun setReasoningChoice(provider: String, model: String, level: String?) = context.store.edit {
+    suspend fun setReasoningChoice(provider: String, model: String, level: String?) = store.edit {
         it[K.reasoningChoices] = json.encodeToString(choiceMap, withChoice(decodeChoices(it[K.reasoningChoices]), provider, model, level))
     }
     /** The DeepSeek models' prices (#91); an absent model has none. */
-    suspend fun setDeepSeekPrices(prices: Map<String, ModelPrice>) = context.store.edit { it[K.deepseekPrices] = json.encodeToString(priceMap, prices) }
-    suspend fun setReasoningCatalog(catalog: Map<String, ModelReasoning>) = context.store.edit { it[K.reasoningCatalog] = json.encodeToString(catalogMap, catalog) }
+    suspend fun setDeepSeekPrices(prices: Map<String, ModelPrice>) = store.edit { it[K.deepseekPrices] = json.encodeToString(priceMap, prices) }
+    suspend fun setReasoningCatalog(catalog: Map<String, ModelReasoning>) = store.edit { it[K.reasoningCatalog] = json.encodeToString(catalogMap, catalog) }
     /** The engine's model directory (`android/models/list`), as it last answered. */
-    suspend fun setEngineCatalog(catalog: EngineCatalog) = context.store.edit { it[K.engineCatalog] = json.encodeToString(EngineCatalog.serializer(), catalog) }
-    suspend fun setGroupEnabled(group: ToolGroup, enabled: Boolean) = context.store.edit {
+    suspend fun setEngineCatalog(catalog: EngineCatalog) = store.edit { it[K.engineCatalog] = json.encodeToString(EngineCatalog.serializer(), catalog) }
+    suspend fun setGroupEnabled(group: ToolGroup, enabled: Boolean) = store.edit {
         val cur = it[K.disabledGroups] ?: emptySet()
         it[K.disabledGroups] = if (enabled) cur - group.id else cur + group.id
     }
-    suspend fun setNotificationBlocked(apps: Set<String>) = context.store.edit { it[K.notifBlocked] = apps }
-    suspend fun setFloatingBall(on: Boolean) = context.store.edit { it[K.ball] = on }
-    suspend fun setBallStatus(on: Boolean) = context.store.edit { it[K.ballStatus] = on }
-    suspend fun setBallSize(v: BallSize) = context.store.edit { it[K.ballSize] = v.name }
-    suspend fun setLimits(daily: Long, session: Long) = context.store.edit {
+    suspend fun setNotificationBlocked(apps: Set<String>) = store.edit { it[K.notifBlocked] = apps }
+    suspend fun setFloatingBall(on: Boolean) = store.edit { it[K.ball] = on }
+    suspend fun setBallStatus(on: Boolean) = store.edit { it[K.ballStatus] = on }
+    suspend fun setBallSize(v: BallSize) = store.edit { it[K.ballSize] = v.name }
+    suspend fun setLimits(daily: Long, session: Long) = store.edit {
         it[K.dailyTokens] = daily; it[K.sessionTokens] = session
     }
-    suspend fun setTheme(mode: ThemeMode) = context.store.edit { it[K.theme] = mode.name }
-    suspend fun setWorkDetails(v: WorkDetails) = context.store.edit { it[K.workDetails] = v.name }
-    suspend fun setBusySend(v: BusySend) = context.store.edit { it[K.busySend] = v.name }
-    suspend fun setSidebarOpen(on: Boolean) = context.store.edit { it[K.sidebarOpen] = on }
-    suspend fun setDefaultPreset(p: PermissionPreset) = context.store.edit { it[K.preset] = p.id }
-    suspend fun setAllowExternalApps(on: Boolean) = context.store.edit { it[K.externalApps] = on }
-    suspend fun setAgentScreen(on: Boolean) = context.store.edit { it[K.agentScreen] = on }
-    suspend fun setReflectExperience(on: Boolean) = context.store.edit { it[K.reflect] = on }
-    suspend fun setVoiceOnAssist(on: Boolean) = context.store.edit { it[K.voiceOnAssist] = on }
-    suspend fun setAutoUpdateCheck(on: Boolean) = context.store.edit { it[K.autoUpdateCheck] = on }
-    suspend fun setAutoTitle(on: Boolean) = context.store.edit { it[K.autoTitle] = on }
+    suspend fun setTheme(mode: ThemeMode) = store.edit { it[K.theme] = mode.name }
+    suspend fun setWorkDetails(v: WorkDetails) = store.edit { it[K.workDetails] = v.name }
+    suspend fun setBusySend(v: BusySend) = store.edit { it[K.busySend] = v.name }
+    suspend fun setSidebarOpen(on: Boolean) = store.edit { it[K.sidebarOpen] = on }
+    suspend fun setDefaultPreset(p: PermissionPreset) = store.edit { it[K.preset] = p.id }
+    suspend fun setAllowExternalApps(on: Boolean) = store.edit { it[K.externalApps] = on }
+    suspend fun setAgentScreen(on: Boolean) = store.edit { it[K.agentScreen] = on }
+    suspend fun setReflectExperience(on: Boolean) = store.edit { it[K.reflect] = on }
+    suspend fun setVoiceOnAssist(on: Boolean) = store.edit { it[K.voiceOnAssist] = on }
+    suspend fun setAutoUpdateCheck(on: Boolean) = store.edit { it[K.autoUpdateCheck] = on }
+    suspend fun setAutoTitle(on: Boolean) = store.edit { it[K.autoTitle] = on }
     /** null [model] = follow the conversation's model. Levels differ per model: 推理等级 starts over at the lowest. */
-    suspend fun setTitleModel(provider: String?, model: String?) = context.store.edit {
+    suspend fun setTitleModel(provider: String?, model: String?) = store.edit {
         if (provider == null || model == null) { it.remove(K.titleProvider); it.remove(K.titleModel) } else { it[K.titleProvider] = provider; it[K.titleModel] = model }
         it.remove(K.titleEffort)
     }
     /** null = the lowest level. */
-    suspend fun setTitleEffort(effort: String?) = context.store.edit { if (effort == null) it.remove(K.titleEffort) else it[K.titleEffort] = effort }
-    suspend fun setEngineKeepAlive(on: Boolean) = context.store.edit { it[K.engineKeepAlive] = on }
-    suspend fun setEngineNodeOptions(raw: String) = context.store.edit { it[K.engineNodeOptions] = raw.trim() }
+    suspend fun setTitleEffort(effort: String?) = store.edit { if (effort == null) it.remove(K.titleEffort) else it[K.titleEffort] = effort }
+    suspend fun setEngineKeepAlive(on: Boolean) = store.edit { it[K.engineKeepAlive] = on }
+    suspend fun setEngineNodeOptions(raw: String) = store.edit { it[K.engineNodeOptions] = raw.trim() }
     /** The user's 兼容模式 choice; it also ends an automatic one. */
-    suspend fun setEngineCompat(on: Boolean) = context.store.edit { it[K.engineCompat] = on; it.remove(K.engineCompatAutoAt) }
+    suspend fun setEngineCompat(on: Boolean) = store.edit { it[K.engineCompat] = on; it.remove(K.engineCompatAutoAt) }
     /** Repeated native crashes turned 兼容模式 on (only while the user has not chosen). */
-    suspend fun setEngineCompatAuto(at: Long) = context.store.edit { if (it[K.engineCompat] == null) it[K.engineCompatAutoAt] = at }
-    suspend fun setPluginBackgroundSeen() = context.store.edit { it[K.pluginBackgroundSeen] = true }
+    suspend fun setEngineCompatAuto(at: Long) = store.edit { if (it[K.engineCompat] == null) it[K.engineCompatAutoAt] = at }
+    suspend fun setPluginBackgroundSeen() = store.edit { it[K.pluginBackgroundSeen] = true }
 
     // ── 扩展 ──
-    suspend fun setPluginRegistry(mode: RegistryMode, custom: String) = context.store.edit {
+    suspend fun setPluginRegistry(mode: RegistryMode, custom: String) = store.edit {
         it[K.pluginRegistry] = mode.id; it[K.pluginRegistryCustom] = custom.trim()
     }
-    suspend fun setExtUpdateBadge(n: Int) = context.store.edit { it[K.extUpdateBadge] = n }
+    suspend fun setExtUpdateBadge(n: Int) = store.edit { it[K.extUpdateBadge] = n }
     /** Adds or replaces the MCP server with [s]'s id. */
-    suspend fun saveMcpServer(s: McpServer) = context.store.edit {
+    suspend fun saveMcpServer(s: McpServer) = store.edit {
         val cur = decodeMcp(it[K.mcpServers])
         val next = if (cur.any { c -> c.id == s.id }) cur.map { c -> if (c.id == s.id) s else c } else cur + s
         it[K.mcpServers] = json.encodeToString(mcpList, next)
     }
-    suspend fun updateMcpServer(id: String, transform: (McpServer) -> McpServer) = context.store.edit {
+    suspend fun updateMcpServer(id: String, transform: (McpServer) -> McpServer) = store.edit {
         it[K.mcpServers] = json.encodeToString(mcpList, decodeMcp(it[K.mcpServers]).map { c -> if (c.id == id) transform(c) else c })
     }
-    suspend fun deleteMcpServer(id: String) = context.store.edit {
+    suspend fun deleteMcpServer(id: String) = store.edit {
         it[K.mcpServers] = json.encodeToString(mcpList, decodeMcp(it[K.mcpServers]).filter { c -> c.id != id })
     }
 }
